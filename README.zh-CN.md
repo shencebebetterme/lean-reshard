@@ -1,0 +1,124 @@
+# Lean Reshard · 分布式检查点重分片
+
+[English](README.md) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio) · [证明入口](Reshard/Distributed.lean) · [实测读取计划](examples/dcp.json)
+
+**每个位置都恰好写入一次，恢复出的权重还会出错吗？**
+把 `[0, 1, 2, 3]` 的前半段复制两次，会得到 `[0, 1, 0, 1]`。
+两次读取都没有越界，目标也完全覆盖。[这个反例](examples/shifted.json)
+会在检查来源坐标时被拒绝。[Lean 示例](tests/Examples.lean)验证了第 3 个下标的错误值。
+
+本项目为 [PyTorch Distributed Checkpoint（DCP）](https://docs.pytorch.org/docs/2.10/distributed.checkpoint.html)
+风格的矩形张量分片生成并检查复制计划。对任意阶张量，只要检查通过，
+Lean 就能证明每个全局坐标恰好有一次写入，并且每个进程得到的局部数据都与原张量一致。
+
+## 重放一次真实的进程数变化
+
+用 [Elan](https://github.com/leanprover/elan) 安装仓库锁定的 Lean 4.35.0。
+Lake 项目没有第三方依赖，工具链就绪后本节命令均可离线执行。
+
+```sh
+lake build
+bin=.lake/build/bin/reshard
+"$bin" plan examples/layout.json | "$bin" check -
+"$bin" check examples/dcp.json
+"$bin" locate examples/dcp.json 4 4
+"$bin" replay examples/dcp.json examples/values.json
+"$bin" emit-lean examples/dcp.json | lake env lean --stdin
+```
+
+[采集脚本](scripts/capture.py)在同一台机器上启动两个 CPU/Gloo 进程，
+按行保存一张 5 × 7 的合成整数 DTensor，再用三个进程按列加载。
+DCP 默认规划器生成六条读取记录。脚本提取各进程实际使用的最终读取计划、
+检查点元数据和全部 35 个位置的[输入与输出值](examples/values.json)。
+
+| 保存时的行号 | 加载进程 0，列 0–2 | 加载进程 1，列 3–5 | 加载进程 2，列 6 |
+|---|---:|---:|---:|
+| 0–2 | 3 × 3 | 3 × 3 | 3 × 1 |
+| 3–4 | 2 × 3 | 2 × 3 | 2 × 1 |
+
+全局坐标 `[4,4]` 的值是 **344**。`locate` 会显示来源是保存分片 1 的局部坐标
+`[1,4]`，目标是加载进程 1 的局部分片 0、局部坐标 `[4,1]`。
+`replay` 用 Lean 分别执行每个进程自己的读取计划，逐个核对输出值。
+`emit-lean` 输出一份包含解码后常量、内核判定和重组定理的 Lean 文件。
+可自行比对常量与原始记录，检查解码环节。
+
+## 四种失败样例
+
+以下命令预期均返回状态码 1。
+
+```sh
+"$bin" plan examples/gap.json       # 保存布局漏掉坐标 2
+"$bin" plan examples/overlap.json   # 目标布局对坐标 2 有两个所有者
+"$bin" check examples/missing.json  # 进程 1 缺少一次读取
+"$bin" check examples/shifted.json  # 进程 1 从局部偏移 0 读取，正确偏移为 2
+```
+
+如果把两个进程的整份计划互换，所有读取项合起来仍可能只是顺序不同。
+[分布式检查器](Reshard/Distributed.lean)逐进程比对计划。
+[Lean 示例](tests/Examples.lean)同时演示了直接合并会漏掉的错误。
+
+## Lean 证明了什么
+
+| 问题 | 证明入口 |
+|---|---|
+| 复制范围是否恰好等于交集？ | [`intersection_writes_iff`、`intersection_coordinates`](Reshard/Geometry.lean) 证明读写局部坐标都在分片内，且映射回同一全局坐标。 |
+| 每个位置是否恰好属于一个分片？ | [`layoutOK_iff`、`badCell_witness`](Reshard/Layout.lean) 证明端点网格检查等价于布局合法。分片必须非空且不越界。返回的错误坐标必定有缺口或重叠。 |
+| 会不会多写、漏写或越界？ | [`Valid.exactly_once`、`Valid.no_writer_outside`、`Valid.read_safe`](Reshard/Plan.lean) 按出现次数计数，重复记录也会被检查。 |
+| 每个进程能否独立重组数据？ | [`planRanks_checked`、`checkRanks_local_reassembles`](Reshard/Distributed.lean) 验证计划生成及各进程内任意允许顺序下的执行结果。 |
+| 经由中间布局是否改变结果？ | [`via_intermediate`](Reshard/Execute.lean) 证明两次重分片和直接重分片在每个有效目标地址上的值相同。 |
+| 稠密分片的线性下标是否可逆？ | [`number_spec`、`position_spec`](Reshard/RowMajor.lean) 证明行主序转换的两个方向。 |
+
+布局检查在每个轴上取 0 以及范围内的分片起止端点。
+将任意坐标沿每个轴向下取到最近的端点，包含它的分片列表保持不变。
+因此，即使某个轴长达一万亿，只要分片很少，检查量仍然很小。
+高维张量若各轴端点都很多，端点数量的乘积仍可能很大。
+
+## 输入格式与假设
+
+* [布局文件](examples/layout.json)包含 `version: 1`、非空张量名 `fqn`、全局形状
+  `size`、有序保存分片 `saved` 和按进程顺序排列的 `ranks`。
+  各进程提供 `chunks`。[计划文件](examples/dcp.json)还需在各进程内提供 `items`。
+  单个进程可以没有分片。标量的形状是 `[]`。
+* 分片以元素为单位，使用全局起点 `offsets` 和正长度 `sizes` 定义半开区间
+  `[offset, offset + size)`。`storage_index` 和 `dest_index` 都包含 `fqn`、
+  全局 `offset`、保存分片列表或进程局部分片列表中从 0 开始的 `index`。
+  `TENSOR` 读取项的 `storage_offsets` 和 `dest_offsets` 是分片内偏移，
+  `lengths` 是复制范围的各轴长度。
+* DCP 将 [`index` 用作查找提示](https://github.com/pytorch/pytorch/blob/449b1768410104d3ed79d3bcfe4ba1d65c7f22c0/torch/distributed/checkpoint/metadata.py)。
+  这里要求提示值与 [PyTorch 2.10 规划函数](https://github.com/pytorch/pytorch/blob/449b1768410104d3ed79d3bcfe4ba1d65c7f22c0/torch/distributed/checkpoint/planner_helpers.py)
+  完全一致。允许在单个进程内重排读取项，每对重叠分片应产生一条
+  [规范交集记录](https://github.com/pytorch/pytorch/blob/449b1768410104d3ed79d3bcfe4ba1d65c7f22c0/torch/distributed/checkpoint/resharding.py)。
+  自定义拆分读取、局部加载、副本、空轴与字节对象不在模型范围内。
+* 数值重放按保存分片顺序读取 `saved_values`，按进程顺序及其局部分片顺序读取
+  `target_values`。每个内部数组是一段稠密行主序有符号整数。
+  重组定理允许任意元素类型，前提是源数据稳定、逻辑缓冲区相互独立、复制不改变元素值。
+* 证明从解码后的有类型结构开始。JSON 适配、采集脚本、DCP 实现、存储完整性、
+  机器字长下的地址计算、并发写入和设备传输均在证明范围之外。
+  命令行只读取 JSON，不会反序列化外部检查点。
+
+文件名 `-` 表示从标准输入读取。`batch plan` 和 `batch check` 逐行处理 JSON，
+返回所有状态码中的最大值。成功返回 0，布局、计划或重放检查失败返回 1，
+格式、用法或计算预算错误返回 2。[解码器](Reshard/Json.lean)拒绝重复和多余字段、
+非整数字面量以及秩不一致的坐标。每份文档上限 8 MiB、64 个轴、每侧 512 个分片、
+512 个进程、4,096 对候选分片及 4,096 条读取记录。端点网格、
+[数值重放](Reshard/Replay.lean)（最多 65,536 个元素）和
+[内核证书](Reshard/Certificate.lean)各有计算预算。这些上限不约束通用定理。
+
+## 本地复现
+
+```sh
+scripts/check.sh                    # Lean 和 Python 3.10+，无需网络
+python3.13 -m venv .venv            # 可选的 Linux CPU/Gloo 实测环境
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-torch.txt
+PYTHON=.venv/bin/python scripts/check.sh --torch
+```
+
+默认测试包括 `leanchecker`、[公理依赖审计](tests/Audit.lean)、内核证书及篡改反例，
+以及 [97 份损坏的计划](tests/test_cli.py)。
+[独立逐元素对照](tests/test_oracle.py)检查 14,630 个小布局和每个失败坐标，
+覆盖 2 × 3 网格全部 34 种矩形划分之间的所有有序组合，
+再补充 360 个覆盖 0 到 5 阶张量的布局。可选测试在本机重新采集
+[分布式记录](examples/capture.json)，并逐字段对比
+[1,516 个计划中的 7,687 条读取项](tests/torch_diff.py)与 PyTorch 2.10.0 的结果。
+
+[Apache-2.0](LICENSE)

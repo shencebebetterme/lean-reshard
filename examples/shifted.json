@@ -1,0 +1,65 @@
+{
+  "fqn": "w",
+  "ranks": [
+    {
+      "chunks": [
+        {
+          "offsets": [0],
+          "sizes": [2]
+        }
+      ],
+      "items": [
+        {
+          "dest_index": {
+            "fqn": "w",
+            "index": 0,
+            "offset": [0]
+          },
+          "dest_offsets": [0],
+          "lengths": [2],
+          "storage_index": {
+            "fqn": "w",
+            "index": 0,
+            "offset": [0]
+          },
+          "storage_offsets": [0],
+          "type": "TENSOR"
+        }
+      ]
+    },
+    {
+      "chunks": [
+        {
+          "offsets": [2],
+          "sizes": [2]
+        }
+      ],
+      "items": [
+        {
+          "dest_index": {
+            "fqn": "w",
+            "index": 0,
+            "offset": [2]
+          },
+          "dest_offsets": [0],
+          "lengths": [2],
+          "storage_index": {
+            "fqn": "w",
+            "index": 0,
+            "offset": [0]
+          },
+          "storage_offsets": [0],
+          "type": "TENSOR"
+        }
+      ]
+    }
+  ],
+  "saved": [
+    {
+      "offsets": [0],
+      "sizes": [4]
+    }
+  ],
+  "size": [4],
+  "version": 1
+}

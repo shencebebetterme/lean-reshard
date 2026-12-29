@@ -1,0 +1,13 @@
+name = "lean-reshard"
+version = "0.1.0"
+defaultTargets = ["Reshard", "reshard"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Reshard"
+
+[[lean_exe]]
+name = "reshard"
+root = "Main"

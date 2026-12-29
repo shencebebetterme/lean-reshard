@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "fqn": "w",
+  "size": [4],
+  "saved": [
+    {
+      "offsets": [0],
+      "sizes": [4]
+    }
+  ],
+  "ranks": [
+    {
+      "chunks": [
+        {
+          "offsets": [0],
+          "sizes": [3]
+        }
+      ]
+    },
+    {
+      "chunks": [
+        {
+          "offsets": [2],
+          "sizes": [2]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,266 @@
+{
+  "version": 1,
+  "fqn": "decoder.layers.0.mlp.weight",
+  "size": [
+    5,
+    7
+  ],
+  "saved": [
+    {
+      "offsets": [
+        0,
+        0
+      ],
+      "sizes": [
+        3,
+        7
+      ]
+    },
+    {
+      "offsets": [
+        3,
+        0
+      ],
+      "sizes": [
+        2,
+        7
+      ]
+    }
+  ],
+  "ranks": [
+    {
+      "chunks": [
+        {
+          "offsets": [
+            0,
+            0
+          ],
+          "sizes": [
+            5,
+            3
+          ]
+        }
+      ],
+      "items": [
+        {
+          "type": "TENSOR",
+          "dest_index": {
+            "fqn": "decoder.layers.0.mlp.weight",
+            "offset": [
+              0,
+              0
+            ],
+            "index": 0
+          },
+          "dest_offsets": [
+            0,
+            0
+          ],
+          "storage_index": {
+            "fqn": "decoder.layers.0.mlp.weight",
+            "offset": [
+              0,
+              0
+            ],
+            "index": 0
+          },
+          "storage_offsets": [
+            0,
+            0
+          ],
+          "lengths": [
+            3,
+            3
+          ]
+        },
+        {
+          "type": "TENSOR",
+          "dest_index": {
+            "fqn": "decoder.layers.0.mlp.weight",
+            "offset": [
+              0,
+              0
+            ],
+            "index": 0
+          },
+          "dest_offsets": [
+            3,
+            0
+          ],
+          "storage_index": {
+            "fqn": "decoder.layers.0.mlp.weight",
+            "offset": [
+              3,
+              0
+            ],
+            "index": 1
+          },
+          "storage_offsets": [
+            0,
+            0
+          ],
+          "lengths": [
+            2,
+            3
+          ]
+        }
+      ]
+    },
+    {
+      "chunks": [
+        {
+          "offsets": [
+            0,
+            3
+          ],
+          "sizes": [
+            5,
+            3
+          ]
+        }
+      ],
+      "items": [
+        {
+          "type": "TENSOR",
+          "dest_index": {
+            "fqn": "decoder.layers.0.mlp.weight",
+            "offset": [
+              0,
+              3
+            ],
+            "index": 0
+          },
+          "dest_offsets": [
+            0,
+            0
+          ],
+          "storage_index": {
+            "fqn": "decoder.layers.0.mlp.weight",
+            "offset": [
+              0,
+              0
+            ],
+            "index": 0
+          },
+          "storage_offsets": [
+            0,
+            3
+          ],
+          "lengths": [
+            3,
+            3
+          ]
+        },
+        {
+          "type": "TENSOR",
+          "dest_index": {
+            "fqn": "decoder.layers.0.mlp.weight",
+            "offset": [
+              0,
+              3
+            ],
+            "index": 0
+          },
+          "dest_offsets": [
+            3,
+            0
+          ],
+          "storage_index": {
+            "fqn": "decoder.layers.0.mlp.weight",
+            "offset": [
+              3,
+              0
+            ],
+            "index": 1
+          },
+          "storage_offsets": [
+            0,
+            3
+          ],
+          "lengths": [
+            2,
+            3
+          ]
+        }
+      ]
+    },
+    {
+      "chunks": [
+        {
+          "offsets": [
+            0,
+            6
+          ],
+          "sizes": [
+            5,
+            1
+          ]
+        }
+      ],
+      "items": [
+        {
+          "type": "TENSOR",
+          "dest_index": {
+            "fqn": "decoder.layers.0.mlp.weight",
+            "offset": [
+              0,
+              6
+            ],
+            "index": 0
+          },
+          "dest_offsets": [
+            0,
+            0
+          ],
+          "storage_index": {
+            "fqn": "decoder.layers.0.mlp.weight",
+            "offset": [
+              0,
+              0
+            ],
+            "index": 0
+          },
+          "storage_offsets": [
+            0,
+            6
+          ],
+          "lengths": [
+            3,
+            1
+          ]
+        },
+        {
+          "type": "TENSOR",
+          "dest_index": {
+            "fqn": "decoder.layers.0.mlp.weight",
+            "offset": [
+              0,
+              6
+            ],
+            "index": 0
+          },
+          "dest_offsets": [
+            3,
+            0
+          ],
+          "storage_index": {
+            "fqn": "decoder.layers.0.mlp.weight",
+            "offset": [
+              3,
+              0
+            ],
+            "index": 1
+          },
+          "storage_offsets": [
+            0,
+            6
+          ],
+          "lengths": [
+            2,
+            1
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -53,37 +53,58 @@ safetensors 文件。三个 DCP 进程各自恢复一块按列切分的 BF16 张
 ```sh
 lake build resume
 bin=.lake/build/bin/resume
-"$bin" check examples/optimizer/adam.json
+trace=examples/optimizer/adam.json
+"$bin" check "$trace"
 "$bin" check examples/optimizer/positional.json  # 预期退出码 1
-"$bin" emit-lean examples/optimizer/adam.json | lake env lean --stdin
+"$bin" emit-lean "$trace" > .lake/adam.lean
+python3 scripts/verify_optimizer.py "$trace" .lake/adam.lean
 scripts/check_optimizer.sh
 PYTHON=.venv/bin/python scripts/check_optimizer.sh --torch  # 见 requirements-torch.txt
 ```
 
-[采集程序](scripts/optimizer_capture.py)在 CPU 上用 autograd 训练两组共四个参数，
-其中一个参数晚一步开始。恢复前后调用 DCP 的 `get_optimizer_state_dict`
-导出状态，再实际执行第四步。[三个同形参数的六种排列](examples/optimizer/differential.json)
-使用 DCP 的 `set_optimizer_state_dict` 均逐位保持权重、两个矩和步数。
-使用 `Optimizer.load_state_dict` 时只有原序一致，五个分歧案例都被拒绝。
-离线测试还包含 26 个变异、公理审计以及篡改一个矩后的内核拒绝测试。
+**采集证据。** [CPU 测试](scripts/optimizer_capture.py)用 autograd 训练两组共四个参数，
+其中一个参数晚一步开始。程序核对每个模型参数在优化器中恰好出现一次、参数组与状态字段齐全，
+还逐项比较 DCP `get_optimizer_state_dict` 的导出记录与运行中的优化器。
+锁定版本的两种加载路径均保留传入的 CPU 张量对象。采集器通过 Python 对象身份追踪
+复制后的步数、一阶矩、二阶矩分别来自哪个参数，拒绝歧义、混合或无法追踪的来源。
+[交换两份数值完全相同的状态](tests/optimizer_integration.py)时，即使下一步权重一致，
+身份检查仍会拒绝它。
 
-**验证范围（导出记录达到 L5）。** [Lean 模型](Reshard/Optimizer.lean)证明通过检查后，
-按全限定名查找的参数（`by_name`）与各进程局部单元（`local_cell`）均对应保存值。
-假定输入、随机数状态、模型缓冲区、训练模式及确定性梯度和算术函数一致，
-`next_step` 和 `next_local` 证明含偏差校正、解耦权重衰减、双矩和对应全局梯度切片的
-AdamW 更新一致。模型假定每个参数都有稠密梯度，步数增加一次。
-证明从类型化记录开始，信任导出完整性、名称稳定性、来源归属及预期布局。
-两个逻辑进程的分片由单进程 `tensor_split` 得到。分布式优化器读写、存储别名、
-混合精度、AMSGrad、调度器状态、PyTorch 内核舍入及随机数恢复不在证明范围内。
+[三个同形参数的六种排列](examples/optimizer/differential.json)使用 DCP
+`set_optimizer_state_dict` 时第四步均逐位一致。使用 `Optimizer.load_state_dict`
+时只有原序一致，五个分歧案例都被拒绝。对 12 次恢复中的每一次，另两个 AdamW 实例
+分别更新 CPU 上由 `tensor_split` 切出的分片，使用 autograd 全局梯度中对应的切片。
+拼回的权重、双矩、配置和步数均与**恢复后的**完整优化器一致。故意偏移一个梯度切片后，
+测试会发现差异。
+
+**内核证明。** 对通过检查的类型化记录，[Lean 模型](Reshard/Optimizer.lean)中的
+`by_name` 和 `local_cell` 分别按全限定名（FQN）及进程局部下标还原保存的状态。
+`next_step` 从按名称查找的状态一致性推出下一步等价。`next_sharded` 证明按各分片
+记录的偏移独立更新后再组装，结果与连续训练的完整参数表一致，包括双矩、步数和目标映射。
+证明使用分片连续覆盖性质，更新含偏差校正和解耦权重衰减。假定输入、随机数状态、
+模型缓冲区和训练模式一致，使用相同的标量算术和确定性全局梯度函数，每个参数都有稠密梯度。
+
+**验证范围（导出记录达到 L5）。** 两个逻辑进程在单进程内运行。
+分布式优化器实际读写、PyTorch 内核舍入、存储别名、混合精度、AMSGrad、调度器状态及
+随机数恢复不在证明范围内。采集程序、名称稳定性、导出完整性、来源归属及预期布局仍需信任。
+如果两边同时漏掉同一个参数，剩余数据可能构成一个较小模型的有效记录。请保存可信的原始导出文件。
+
+**同时复验原始输入和证书。** [验证器](scripts/verify_optimizer.py)独立解析 JSON，
+将完整数值结构与重新生成的 Lean 字面量逐项比较，并核对注释中十六进制表示的原始输入字节。
+即使只在 JSON 末尾增加一个换行，旧证书也会被拒绝。验证器只执行本地重新生成的源码，
+对传入的证书文件仅做字节比较。省略证书路径时，会在内存中生成并复验。
+内核验证类型化记录，字节比较、JSON 适配器和生成器在内核之外运行。
+**证书包含全部原始输入**，包括权重与双矩。
+[离线测试](tests/test_optimizer.py)覆盖 38 个变异、字段缺失、证书上限和同步篡改证明两侧的情形。
 
 [命令行](Resume.lean)接受文件或 `-` 的严格 `adamw-f32-v1` JSON。
-`saved` 存放完整行主序单元和目标映射。`loaded` 标明当前参数名、优化器来源
-`origin` 及按全局偏移排列的非空分片，每个进程至多一片。
-每个单元依次保存权重、exp_avg、exp_avg_sq 的 binary32 无符号位模式，
-五项组配置使用 binary64 位模式，步数为小于 2²⁴ 的自然数。
-检查包括参数组号、配置、形状、来源、目标进程及其偏移和长度、载荷。
-退出码 0 表示通过，1 表示不匹配，2 表示输入、用法或预算错误。
-内核证书支持最多 8 个参数、共 64 个单元，每个名称最多 64 个字符、张量最多 8 维。
+`saved` 存放完整行主序单元及预期目标映射。`loaded` 标明当前全限定名、优化器来源
+`origin` 及按全局偏移排列的非空分片，每个进程至多一片。名称禁止使用 U+FFFD，
+以免无效的代理字符转义产生歧义。每个单元依次保存权重、exp_avg、exp_avg_sq 的
+binary32 无符号位模式。组号从零连续编号，五项配置均为非负有限值的 binary64 位模式，
+两个 beta 均小于 1，步数为小于 2²⁴ 的自然数。退出码 0 表示通过，1 表示状态或证书不匹配，
+2 表示输入、用法、预算或工具错误。证书支持最多 64 KiB 的 JSON、8 个参数、共 64 个单元，
+每个名称最多 64 个字符、张量最多 8 维。
 
 ## 重放一次真实的进程数变化
 

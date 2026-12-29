@@ -11,6 +11,9 @@ private def nat (j : Json) (k : String) : Except String Nat := j.getObjValAs? Na
 private def key (j : Json) (k : String) : Except String Key := do
   let s ← j.getObjValAs? String k
   unless 0 < s.length && s.length ≤ 256 do throw "expected a 1–256 character FQN"
+  -- Lean's JSON parser replaces lone surrogate escapes with U+FFFD. Refuse
+  -- the replacement character so distinct malformed names cannot coincide.
+  if s.contains '\ufffd' then throw "invalid FQN: U+FFFD is reserved"
   return s.toList.map Char.toNat
 
 private def metadata (j : Json) : Except String Metadata := do
@@ -65,6 +68,10 @@ def diagnosis (t : Reshard.Optimizer.Trace) : String := Id.run do
   if ¬ (names t.saved).Nodup then return "duplicate saved parameter"
   if ¬ (names t.saved).Perm (names (t.loaded.map Loaded.assemble)) then
     return "loaded parameter names are not a permutation of saved names"
+  if !supported t.saved then
+    for p in t.saved do
+      if !p.info.options.inDomain then return s!"{fqn p.info.name}: invalid AdamW options"
+    return "saved group indices must start at 0 with no gaps"
   if !consistent t.saved then return "inconsistent options in a saved group"
   for q in t.loaded do
     let k := fqn q.info.name
@@ -97,7 +104,14 @@ private def routeLit (r : Route) := s!"⟨{r.rank}, {r.offset}, {r.count}⟩"
 
 private def shardLit (s : Shard) := s!"⟨{s.rank}, {s.offset}, {lit s.cells cellLit}⟩"
 
-def certificate (t : Reshard.Optimizer.Trace) : Except String String := do
+/-- Keep exact bytes in a line comment. Only hexadecimal digits can reach it.
+The external verifier checks this binding and the numeric record independently. -/
+private def inputHex (raw : String) : String :=
+  raw.toUTF8.foldl (fun acc x =>
+    (acc.push (Nat.digitChar (x.toNat / 16))).push (Nat.digitChar (x.toNat % 16))) ""
+
+private def certificate (raw : String) (t : Reshard.Optimizer.Trace) : Except String String := do
+  if raw.utf8ByteSize > 65536 then throw "certificate limit: 64 KiB of JSON"
   if t.saved.length > 8 || (t.saved.flatMap Parameter.cells).length > 64 ||
       t.saved.any (fun p => p.info.name.length > 64 || p.info.shape.length > 8) then
     throw "certificate limit: 8 parameters, 64 cells total, 64 characters per name and 8 axes"
@@ -107,6 +121,7 @@ def certificate (t : Reshard.Optimizer.Trace) : Except String String := do
     s!"⟨{infoLit q.info}, {lit q.origin toString}, {lit q.shards shardLit}⟩"
   return String.intercalate "\n" [
     "import Reshard.Optimizer",
+    s!"-- adamw-f32-v1 utf8-hex {inputHex raw}",
     "open Reshard.Optimizer",
     "namespace ResumeCapture",
     "set_option maxHeartbeats 4000000",
@@ -118,10 +133,17 @@ def certificate (t : Reshard.Optimizer.Trace) : Except String String := do
     "theorem continued {C : Type} (a : Arithmetic) (g : C → Snapshot → Key → Nat → Nat) (x : C) :",
     "    advance a g x (lookup (record.loaded.map Loaded.assemble)) =",
     "    advance a g x (lookup record.saved) := next_step accepted a g x",
+    "theorem reassembled {C : Type} (a : Arithmetic) (g : C → Snapshot → Key → Nat → Nat)",
+    "    (x : C) :",
+    "    lookup (record.loaded.map (fun q =>",
+    "      (advanceLoaded a g x (lookup (record.loaded.map Loaded.assemble)) q).assemble)) =",
+    "    advance a g x (lookup record.saved) := next_sharded accepted a g x",
+    "#check next_assembled accepted",
     "#check local_cell accepted",
     "#check next_local accepted",
     "#print axioms accepted",
     "#print axioms continued",
+    "#print axioms reassembled",
     "end ResumeCapture", ""]
 
 private def failWith (msg : String) (code : UInt32 := 2) : IO UInt32 := do
@@ -139,7 +161,7 @@ def run (args : List String) : IO UInt32 := do
     | .error msg => return ← failWith msg
   unless check t do return ← failWith (diagnosis t) 1
   if cmd == "emit-lean" then
-    match certificate t with
+    match certificate raw t with
     | .error msg => return ← failWith msg
     | .ok code => IO.print code
   else

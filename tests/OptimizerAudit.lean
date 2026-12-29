@@ -5,6 +5,8 @@ import Reshard.Optimizer
 #print axioms Reshard.Optimizer.by_name
 #print axioms Reshard.Optimizer.next_step
 #print axioms Reshard.Optimizer.next_local
+#print axioms Reshard.Optimizer.next_assembled
+#print axioms Reshard.Optimizer.next_sharded
 
 open Lean in
 run_cmd do

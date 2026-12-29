@@ -61,45 +61,75 @@ preserves the update even with that order reversed.
 ```sh
 lake build resume
 bin=.lake/build/bin/resume
-"$bin" check examples/optimizer/adam.json
+trace=examples/optimizer/adam.json
+"$bin" check "$trace"
 "$bin" check examples/optimizer/positional.json  # expected exit 1
-"$bin" emit-lean examples/optimizer/adam.json | lake env lean --stdin
+"$bin" emit-lean "$trace" > .lake/adam.lean
+python3 scripts/verify_optimizer.py "$trace" .lake/adam.lean
 scripts/check_optimizer.sh
 PYTHON=.venv/bin/python scripts/check_optimizer.sh --torch  # requirements-torch.txt
 ```
 
-The [capture](scripts/optimizer_capture.py) trains four CPU parameters in two
-groups with autograd, including one late-starting parameter. It exports DCP
-`get_optimizer_state_dict` before and after loading, then runs a fourth step.
-Across [all six orders of three equal-shaped tensors](examples/optimizer/differential.json),
-DCP `set_optimizer_state_dict` preserves all weights, moments and steps bit
-for bit. With `Optimizer.load_state_dict`, only the original order does so.
-All five divergent cases are rejected. The offline suite includes 26 mutations,
-an axiom audit and a kernel test that changes a single saved moment.
+**What the capture observes.** The [CPU test](scripts/optimizer_capture.py)
+trains four parameters in two groups with autograd, including one late start.
+It checks that every model parameter occurs exactly once, that groups and
+slots are complete and that DCP `get_optimizer_state_dict` agrees with the
+live optimizer. Both pinned loaders retain the input CPU tensors. The test
+tracks the Python objects for each copied step, first moment and second
+moment back to its source parameter. It rejects ambiguous, mixed or unknown
+origins. [Swapping equal-valued states](tests/optimizer_integration.py)
+still fails the identity check even though the next weights agree.
 
-**Scope (L5 for the exported record).** [The Lean model](Reshard/Optimizer.lean)
-proves that accepted records recover every named parameter (`by_name`) and
-rank-local cell (`local_cell`). Under identical input, RNG, buffers, training
-mode and deterministic gradient and arithmetic functions, `next_step` and
-`next_local` give the same bias-corrected AdamW update, including decoupled
-decay, both moments and the corresponding global gradient slice. The dense
-model increments each parameter's step once. It assumes all gradients present.
-The theorem starts at typed records and assumes faithful complete exports,
-stable FQNs, source attribution and intended layout. The two logical rank
-slices use `tensor_split` on a single process. Distributed optimizer I/O,
-aliasing, mixed precision, AMSGrad, scheduler state, PyTorch kernel rounding
-and RNG restoration are outside this claim.
+Across [six orders of three equal-shaped parameters](examples/optimizer/differential.json),
+DCP `set_optimizer_state_dict` preserves the fourth step bit for bit. With
+`Optimizer.load_state_dict`, only the original order does so. The checker
+rejects all five divergent cases. For each of the 12 restores, two additional
+AdamW instances take separate steps on CPU `tensor_split` slices using the
+corresponding dense autograd gradient slices. Their reassembled weights,
+moments, options and steps agree with the dense **restored** optimizer in
+every case. A shifted gradient slice breaks that comparison.
+
+**What the kernel proves.** For accepted typed records,
+[`by_name` and `local_cell`](Reshard/Optimizer.lean) recover the saved state
+by fully qualified name (FQN) and by rank-local index. `next_step` follows
+from named state equality. `next_sharded` proves that updating individual
+shards at their reported offsets and then assembling them gives the entire
+uninterrupted named snapshot, including both moments, step and target map.
+The proof uses packed offsets, bias correction and decoupled weight decay.
+It assumes matching inputs, RNG, buffers, training mode, a deterministic
+gradient function on the whole named snapshot, the same scalar arithmetic
+and a dense gradient for every parameter.
+
+**Scope (L5 for the exported record).** The two logical ranks execute in
+one process. Distributed optimizer I/O, PyTorch kernel rounding, aliasing,
+mixed precision, AMSGrad, scheduler state and RNG restoration are outside
+the proof. The capture, stable FQNs, complete export, attribution and intended
+layout remain trusted. Omitting the same parameter from both lists can
+produce a valid record about a smaller model. Keep a trusted original export.
+
+**Verify the input and certificate together.** The [verifier](scripts/verify_optimizer.py)
+independently decodes the JSON and compares its full numeric structure with
+the regenerated Lean literal. It also checks the exact input bytes stored
+as hex in a comment. Even appending a newline to the JSON invalidates the
+old certificate. Only locally regenerated source goes to Lean. The optional
+certificate file is compared as bytes and never executed. Omit that argument
+to generate and replay in memory. The kernel checks the typed record.
+The byte comparison, JSON adapters and generator run outside the kernel.
+**A certificate exposes the entire input**, including weights and moments.
+The [offline suite](tests/test_optimizer.py) covers 38 mutations, missing
+fields, certificate limits and coordinated edits to both sides of a proof.
 
 [The CLI](Resume.lean) reads strict `adamw-f32-v1` JSON from a file or `-`.
-`saved` holds full row-major cells and the intended target map. Each `loaded`
-entry identifies the live name, optimizer source `origin`, and nonempty shards
-in global offset order, at most one per rank. Each cell is a triple of
-unsigned binary32 words for weight, exp_avg and exp_avg_sq. The five group
-options use binary64 words. Steps are natural numbers below 2²⁴. The checker
-compares group indices, options, shape, provenance, target rank/offset/count
-and payload. Exit codes are 0 for success, 1 for mismatch, 2 for input,
-usage or budget errors. Kernel certificates support up to 8 parameters,
-64 total cells, 8 axes and 64 characters per name.
+`saved` holds full row-major cells and intended target routes. Each `loaded`
+entry provides a live FQN, optimizer `origin` and nonempty shards in global
+offset order, at most one per rank. U+FFFD is reserved to avoid ambiguous
+surrogate escapes. Cells hold unsigned binary32 words for weight, exp_avg
+and exp_avg_sq. Group indices start at zero with no gaps. The five options
+are finite nonnegative binary64 words, with both betas below one. Steps
+are natural numbers below 2²⁴. Exit codes are 0 for success, 1 for a state
+or certificate mismatch, and 2 for input, usage, budget or tool errors.
+Certificates support 64 KiB of JSON, 8 parameters, 64 total cells, 8 axes
+and 64 characters per name.
 
 ## Replay a real topology change
 

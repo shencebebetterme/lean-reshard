@@ -14,4 +14,5 @@ lake env leanchecker Reshard.Optimizer Resume
 "$PYTHON" -W error tests/test_optimizer.py
 if [[ ${1:-} == --torch ]]; then
     "$PYTHON" scripts/optimizer_capture.py
+    "$PYTHON" tests/optimizer_integration.py
 fi

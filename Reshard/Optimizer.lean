@@ -78,13 +78,26 @@ def consistent (ps : List Parameter) : Bool :=
   ps.all fun p => ps.all fun q =>
     decide (p.info.group ≠ q.info.group ∨ p.info.options = q.info.options)
 
+/-- The profile assigns nonempty groups consecutive indices and uses finite,
+nonnegative binary64 hyperparameters. Both encodings of zero are admitted. -/
+def Options.inDomain (o : Options) : Bool :=
+  let nonnegBelow := fun (x bound : Nat) => decide (x < bound ∨ x = 0x8000000000000000)
+  [o.lr, o.eps, o.decay].all (fun x => nonnegBelow x 0x7ff0000000000000) &&
+    [o.beta1, o.beta2].all (fun x => nonnegBelow x 0x3ff0000000000000)
+
+def supported (ps : List Parameter) : Bool :=
+  ps.all fun p =>
+    p.info.options.inDomain && decide (p.info.step < 2^24) &&
+    (decide (p.info.group = 0) || ps.any fun q => decide (q.info.group + 1 = p.info.group)) &&
+    p.cells.all fun c => decide (c.weight < 2^32 ∧ c.first < 2^32 ∧ c.second < 2^32)
+
 def names (ps : List Parameter) := ps.map (fun p => p.info.name)
 
 def check (t : Trace) : Bool :=
   let restored := t.loaded.map Loaded.assemble
   !t.saved.isEmpty && decide (names t.saved).Nodup &&
   decide ((names t.saved).Perm (names restored)) &&
-  consistent t.saved && t.loaded.all (wellFormed t.world) &&
+  supported t.saved && consistent t.saved && t.loaded.all (wellFormed t.world) &&
   restored.all fun p => decide (lookup t.saved p.info.name = some p)
 
 variable {t : Trace}
@@ -92,7 +105,7 @@ variable {t : Trace}
 theorem checked_iff : check t = true ↔
     t.saved ≠ [] ∧ (names t.saved).Nodup ∧
     (names t.saved).Perm (names (t.loaded.map Loaded.assemble)) ∧
-    consistent t.saved = true ∧ (∀ q ∈ t.loaded, wellFormed t.world q = true) ∧
+    supported t.saved = true ∧ consistent t.saved = true ∧ (∀ q ∈ t.loaded, wellFormed t.world q = true) ∧
     ∀ p ∈ t.loaded.map Loaded.assemble, lookup t.saved p.info.name = some p := by
   simp [check, List.all_eq_true, and_assoc]
 
@@ -120,7 +133,7 @@ theorem local_cell (ok : check t = true) (q : Loaded) (hq : q ∈ t.loaded)
     ∃ p, lookup t.saved q.info.name = some p ∧ p.info = q.info ∧
       (⟨s.rank, s.offset, s.cells.length⟩ : Route) ∈ p.target ∧
       p.cells[s.offset + i]? = some s.cells[i] := by
-  obtain ⟨_, _, _, _, wf, matchesSaved⟩ := checked_iff.mp ok
+  obtain ⟨_, _, _, _, _, wf, matchesSaved⟩ := checked_iff.mp ok
   have w := wf q hq
   simp only [wellFormed, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at w
   refine ⟨w.1.1.1.1.1.2, w.1.2 s hs, q.assemble,
@@ -132,7 +145,7 @@ theorem local_cell (ok : check t = true) (q : Loaded) (hq : q ∈ t.loaded)
 /-- The live optimizer can enumerate parameters in a different order. -/
 theorem by_name (ok : check t = true) :
     lookup (t.loaded.map Loaded.assemble) = lookup t.saved := by
-  obtain ⟨_, _, perm, _, _, h⟩ := checked_iff.mp ok
+  obtain ⟨_, _, perm, _, _, _, h⟩ := checked_iff.mp ok
   funext k
   unfold lookup
   cases hm : (t.loaded.map Loaded.assemble).find? (fun p => decide (p.info.name = k)) with
@@ -206,5 +219,71 @@ theorem next_local {Context : Type} (ok : check t = true)
   obtain ⟨_, _, p, hp, hm, _, hc⟩ := local_cell ok q hq s hs i hi
   simp only [advance, hp, Option.map_some, Option.bind_some,
     List.getElem?_mapIdx, hc, hm, by_name ok]
+
+/-- Execute the update locally. The gradient index comes from the reported
+shard offset, independent of its position in the list. -/
+def updateShard (f : Nat → Cell → Cell) (s : Shard) : Shard :=
+  { s with cells := s.cells.mapIdx (fun i => f (s.offset + i)) }
+
+private theorem update_packed {ss : List Shard} {start : Nat} (ok : packed start ss = true)
+    (f : Nat → Cell → Cell) :
+    ((ss.map (updateShard f)).flatMap Shard.cells) =
+    (ss.flatMap Shard.cells).mapIdx (fun i => f (start + i)) := by
+  induction ss generalizing start with
+  | nil => simp
+  | cons s ss ih =>
+    simp only [packed, Bool.and_eq_true, decide_eq_true_eq] at ok
+    rw [List.map_cons, List.flatMap_cons, List.flatMap_cons, List.mapIdx_append, ih ok.2]
+    unfold updateShard
+    simp only [ok.1.1, Nat.add_assoc, Nat.add_comm s.cells.length]
+
+def advanceLoaded {Context : Type} (a : Arithmetic)
+    (g : Context → Snapshot → Key → Nat → Nat) (ctx : Context) (ps : Snapshot)
+    (q : Loaded) : Loaded :=
+  { q with
+    info := { q.info with step := q.info.step + 1 }
+    shards := q.shards.map (updateShard fun j c =>
+      adamW a q.info.options q.info.step c (g ctx ps q.info.name j)) }
+
+/-- Updating all rank-local buffers and *then* assembling them yields the
+uninterrupted parameter, including its target map and incremented step. -/
+theorem next_assembled {Context : Type} (ok : check t = true)
+    (a : Arithmetic) (g : Context → Snapshot → Key → Nat → Nat) (ctx : Context)
+    (q : Loaded) (hq : q ∈ t.loaded) :
+    advance a g ctx (lookup t.saved) q.info.name =
+    some (advanceLoaded a g ctx (lookup (t.loaded.map Loaded.assemble)) q).assemble := by
+  obtain ⟨_, _, _, _, _, wf, matchesSaved⟩ := checked_iff.mp ok
+  have w : packed 0 q.shards = true := (Bool.and_eq_true_iff.mp (wf q hq)).2
+  have h : lookup t.saved q.info.name = some q.assemble :=
+    matchesSaved _ (List.mem_map_of_mem hq)
+  simp only [advance, h, Option.map_some, advanceLoaded, by_name ok, Loaded.assemble,
+    update_packed w, Nat.zero_add, List.map_map, Function.comp_def]
+  simp only [updateShard, List.length_mapIdx]
+
+/-- The entire named result of independent local updates agrees with the
+uninterrupted optimizer, including absent keys. -/
+theorem next_sharded {Context : Type} (ok : check t = true)
+    (a : Arithmetic) (g : Context → Snapshot → Key → Nat → Nat) (ctx : Context) :
+    lookup (t.loaded.map (fun q =>
+      (advanceLoaded a g ctx (lookup (t.loaded.map Loaded.assemble)) q).assemble)) =
+      advance a g ctx (lookup t.saved) := by
+  funext k
+  let selected := fun q : Loaded => decide (q.info.name = k)
+  have select : (t.loaded.find? selected).map Loaded.assemble = lookup t.saved k := by
+    rw [← by_name ok]
+    unfold lookup
+    rw [List.find?_map]
+    rfl
+  rw [lookup, List.find?_map]
+  change (t.loaded.find? selected).map _ = _
+  cases hm : t.loaded.find? selected with
+  | none =>
+    rw [hm] at select
+    simp [advance, ← select]
+  | some q =>
+    have yes := List.find?_some hm
+    have hk : q.info.name = k := of_decide_eq_true yes
+    rw [← hk]
+    exact (next_assembled ok a g ctx q (List.mem_of_find?_eq_some hm)).symm
 
 end Reshard.Optimizer

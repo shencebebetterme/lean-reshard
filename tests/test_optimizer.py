@@ -3,6 +3,8 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / ".lake/build/bin/resume"
@@ -65,6 +67,34 @@ def mutations():
     for q in d["loaded"]:
         q["origin"] = q["info"]["name"]
     yield d, "exp_avg"
+    for field, value in [("lr", 0x7ff0000000000000), ("eps", 0x8000000000000001),
+                         ("decay", 0x7ff8000000000000), ("beta1", 0x3ff0000000000000),
+                         ("beta2", 0x4000000000000000)]:
+        d = deepcopy(GOOD)
+        for row in d["saved"] + d["loaded"]:
+            row["info"]["options"][field] = value
+        yield d, "invalid AdamW options"
+    for empty in [0, 1]:
+        d = deepcopy(GOOD)
+        for row in d["saved"] + d["loaded"]:
+            if row["info"]["group"] == empty:
+                row["info"]["group"] = 2
+        yield d, "group indices"
+    d = deepcopy(GOOD)
+    d["loaded"][0]["shards"][1]["cells"].clear()
+    yield d, "coverage"
+    d = deepcopy(GOOD)
+    d["loaded"][0]["shards"][1]["cells"].pop()
+    yield d, "coverage"
+    d = deepcopy(GOOD)
+    d["loaded"][0]["info"]["shape"] = [5, 0]
+    yield d, "coverage"
+    d = deepcopy(GOOD)
+    d["saved"][0]["cells"].pop()
+    yield d, "length"
+    d = deepcopy(GOOD)
+    d["saved"][0]["target"][0]["offset"] = 1
+    yield d, "mapping"
 
 
 def kernel(text, good):
@@ -74,6 +104,68 @@ def kernel(text, good):
         assert p.returncode == 0 and "ResumeCapture.continued" in p.stdout, p
     else:
         assert p.returncode != 0 and "error" in p.stdout, p
+
+
+def extreme():
+    """Exercise all structural certificate limits and non-BMP FQNs at once."""
+    doc = dict(profile=GOOD["profile"], saved=[], loaded=[], world=8)
+    for i in range(8):
+        info = deepcopy(GOOD["saved"][0]["info"])
+        info.update(name=("🧩" * 63) + str(i), shape=[1] * 7 + [8], group=i, step=2**24 - 1)
+        cells = GOOD["saved"][0]["cells"] + GOOD["saved"][0]["cells"][:3]
+        target = [dict(rank=7-j, offset=j, count=1) for j in range(8)]
+        shards = [dict(rank=7-j, offset=j, cells=[v]) for j, v in enumerate(cells)]
+        doc["saved"].append(dict(info=info, target=target, cells=cells))
+        doc["loaded"].insert(0, dict(info=info, origin=info["name"], shards=shards))
+    return doc
+
+
+def verify_input(raw, cert, code=0, reason=""):
+    with TemporaryDirectory() as tmp:
+        trace = Path(tmp) / "capture.json"
+        trace.write_bytes(raw)
+        args = [sys.executable, ROOT / "scripts/verify_optimizer.py", trace]
+        if cert is not None:
+            proof = Path(tmp) / "capture.lean"
+            proof.write_bytes(cert)
+            args.append(proof)
+        p = subprocess.run(args, capture_output=True, timeout=150)
+        assert p.returncode == code, (p.returncode, p.stdout[:500], p.stderr[:500])
+        result = json.loads(p.stdout)
+        assert result["valid"] == (code == 0)
+        if code:
+            assert reason in result["detail"], result
+        else:
+            assert result["bytes"] == len(raw) and result["theorem"] == "ResumeCapture.reassembled"
+
+
+def certificate_binding():
+    raw = (DATA / "adam.json").read_bytes()
+    cert = run(raw.decode(), cmd="emit-lean").encode()
+    verify_input(raw, cert)
+    verify_input(raw + b"\n", cert, 1, "certificate mismatch")
+    verify_input(raw, cert + b'\n#eval IO.println "untrusted"\n', 1, "certificate mismatch")
+    verify_input(raw, cert[:-1], 1, "certificate mismatch")
+    verify_input((DATA / "positional.json").read_bytes(), cert, 1, "came from")
+    verify_input(b"{}", cert, 2, "expected")
+    # A coherent change on BOTH sides proves a true claim about a different
+    # input, even when the original JSON comment remains unchanged.
+    old = str(GOOD["saved"][0]["cells"][0][1]).encode()
+    both = cert.replace(old, str(int(old) + 1).encode())
+    kernel(both.decode(), True)
+    verify_input(raw, both, 1, "certificate mismatch")
+    # Dropping a parameter from both lists is undetectable from an untrusted
+    # standalone trace. It must never substitute for the original export.
+    cut = deepcopy(GOOD)
+    cut["saved"].pop()
+    cut["loaded"].pop()
+    different = run(cut, cmd="emit-lean").encode()
+    verify_input(raw, different, 1, "certificate mismatch")
+    verify_input(json.dumps(extreme()).encode(), None)
+    large = raw.ljust(65536, b" ")
+    verify_input(large, None)
+    verify_input(large + b" ", None, 2, "limit")
+    run((large + b" ").decode(), 2, "emit-lean")
 
 
 def main():
@@ -98,12 +190,30 @@ def main():
     doc = deepcopy(GOOD)
     doc["saved"][0]["info"]["options"]["decay"] = 2**64
     run(doc, 2)
+    # A lone surrogate and the literal replacement character used to collide.
+    bad = json.dumps(GOOD).replace('"left"', r'"\ud801"', 1).replace('"left"', r'"\ud802"')
+    run(bad, 2)
+    run(json.dumps(GOOD).replace('"left"', r'"\ufffd"'), 2)
+    for key in list(GOOD["loaded"][0]["info"]):
+        doc = deepcopy(GOOD)
+        del doc["loaded"][0]["info"][key]
+        run(doc, 2)
+    for key in list(GOOD["loaded"][0]["info"]["options"]):
+        doc = deepcopy(GOOD)
+        del doc["loaded"][0]["info"]["options"][key]
+        run(doc, 2)
+    for key in ("rank", "offset", "cells"):
+        doc = deepcopy(GOOD)
+        del doc["loaded"][0]["shards"][0][key]
+        run(doc, 2)
+    run(dict(GOOD, world=0), 1)
     cert = run(GOOD, cmd="emit-lean")
     kernel(cert, True)
     old = GOOD["saved"][0]["cells"][0][1]
     assert str(old) in cert
     kernel(cert.replace(str(old), str(old + 1), 1), False)
-    print(f"AdamW replay, {count} mutations, parser boundaries and kernel tamper check passed")
+    certificate_binding()
+    print(f"AdamW replay, {count} mutations, parser boundaries, kernel and byte binding passed")
 
 
 if __name__ == "__main__":

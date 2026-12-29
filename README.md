@@ -1,17 +1,32 @@
 # Lean Checkpoint Resharding
 
-[中文](README.zh-CN.md) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio) · [HF shard restore](docs/hugging-face.md) · [Proof entry point](Reshard/Distributed.lean) · [Captured plan](examples/dcp.json)
-
-**Every cell is written exactly once. Could the restored weights still be wrong?**
-Yes. Copying the first half of `[0, 1, 2, 3]` twice gives `[0, 1, 0, 1]`.
-Both reads fit in their buffers. The [counterexample](examples/shifted.json)
-passes a destination coverage test and fails the source coordinate check.
-[Lean checks the wrong value at cell 3](tests/Examples.lean).
+[中文](README.zh-CN.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory) · [HF shard restore](docs/hugging-face.md) · [Proof entry point](Reshard/Distributed.lean) · [Captured plan](examples/dcp.json)
 
 This project plans and checks rectangular tensor copies in the style of
 [PyTorch Distributed Checkpoint (DCP)](https://docs.pytorch.org/docs/2.10/distributed.checkpoint.html).
 For tensors of any rank, a successful full-plan check gives one writer per
 global cell and the correct value at every rank-local destination.
+
+For training resumes, the optimizer checker matches AdamW state to named parameters and verifies the next update after reassembly under shared arithmetic, gradient and input assumptions.
+
+[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-resharding)
+
+## What the kernel establishes
+
+| Question | Entry point |
+|---|---|
+| Does the copy describe exactly the intersection? | [`intersection_writes_iff`, `intersection_coordinates`](Reshard/Geometry.lean) prove both local addresses are in bounds and map back to the same global point. |
+| Is every point owned exactly once? | [`layoutOK_iff`, `badCell_witness`](Reshard/Layout.lean) prove the endpoint-grid check is necessary and sufficient for a partition, including nonempty chunks within bounds. A reported bad point really is a gap or overlap. |
+| Can data be duplicated or written outside the tensor? | [`Valid.exactly_once`, `Valid.no_writer_outside`, `Valid.read_safe`](Reshard/Plan.lean) count occurrences, including duplicate records. |
+| Will each rank reconstruct its assigned data? | [`planRanks_checked`, `checkRanks_local_reassembles`](Reshard/Distributed.lean) cover plan generation and independent per-rank execution, in any allowed order. |
+| Does an intermediate layout change the result? | [`via_intermediate`](Reshard/Execute.lean) proves the two-step and direct executions agree at every in-bounds destination address. |
+| Do dense chunk coordinates round-trip? | [`number_spec`, `position_spec`](Reshard/RowMajor.lean) prove both directions of the row-major conversion. |
+
+The layout check samples zero and all in-range start and end coordinates
+on each axis. Rounding any cell down to the nearest such endpoint on each
+axis preserves its complete list of owners. This keeps a trillion-element
+axis practical with a few shards. The product of distinct endpoint counts
+can still be large in high dimensions.
 
 ## Can a real load succeed with the wrong shard index?
 
@@ -165,6 +180,14 @@ every destination value. `emit-lean` outputs a small source file with the
 decoded literals, a kernel decision and the reconstruction theorem.
 Inspect the literals to check that they represent the intended capture.
 
+## Why destination coverage is insufficient
+
+**Every cell is written exactly once. Could the restored weights still be wrong?**
+Yes. Copying the first half of `[0, 1, 2, 3]` twice gives `[0, 1, 0, 1]`.
+Both reads fit in their buffers. The [counterexample](examples/shifted.json)
+passes a destination coverage test and fails the source coordinate check.
+[Lean checks the wrong value at cell 3](tests/Examples.lean).
+
 ## Break a plan
 
 Each command below intentionally exits with status 1.
@@ -181,22 +204,6 @@ up to order. The [distributed checker](Reshard/Distributed.lean) compares
 each rank separately. The [Lean examples](tests/Examples.lean) demonstrate
 why combining the lists too early misses this error.
 
-## What the kernel establishes
-
-| Question | Entry point |
-|---|---|
-| Does the copy describe exactly the intersection? | [`intersection_writes_iff`, `intersection_coordinates`](Reshard/Geometry.lean) prove both local addresses are in bounds and map back to the same global point. |
-| Is every point owned exactly once? | [`layoutOK_iff`, `badCell_witness`](Reshard/Layout.lean) prove the endpoint-grid check is necessary and sufficient for a partition, including nonempty chunks within bounds. A reported bad point really is a gap or overlap. |
-| Can data be duplicated or written outside the tensor? | [`Valid.exactly_once`, `Valid.no_writer_outside`, `Valid.read_safe`](Reshard/Plan.lean) count occurrences, including duplicate records. |
-| Will each rank reconstruct its assigned data? | [`planRanks_checked`, `checkRanks_local_reassembles`](Reshard/Distributed.lean) cover plan generation and independent per-rank execution, in any allowed order. |
-| Does an intermediate layout change the result? | [`via_intermediate`](Reshard/Execute.lean) proves the two-step and direct executions agree at every in-bounds destination address. |
-| Do dense chunk coordinates round-trip? | [`number_spec`, `position_spec`](Reshard/RowMajor.lean) prove both directions of the row-major conversion. |
-
-The layout check samples zero and all in-range start and end coordinates
-on each axis. Rounding any cell down to the nearest such endpoint on each
-axis preserves its complete list of owners. This keeps a trillion-element
-axis practical with a few shards. The product of distinct endpoint counts
-can still be large in high dimensions.
 
 ## Full-plan JSON format and assumptions
 

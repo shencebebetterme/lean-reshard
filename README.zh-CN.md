@@ -1,15 +1,30 @@
 # Lean Checkpoint Resharding · 分布式检查点重分片
 
-[English](README.md) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md) · [HF 分片恢复](docs/hugging-face.zh-CN.md) · [证明入口](Reshard/Distributed.lean) · [实测读取计划](examples/dcp.json)
-
-**每个位置都恰好写入一次，恢复出的权重还会出错吗？**
-把 `[0, 1, 2, 3]` 的前半段复制两次，会得到 `[0, 1, 0, 1]`。
-两次读取都没有越界，目标也完全覆盖。[这个反例](examples/shifted.json)
-会在检查来源坐标时被拒绝。[Lean 示例](tests/Examples.lean)验证了第 3 个下标的错误值。
+[English](README.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md) · [HF 分片恢复](docs/hugging-face.zh-CN.md) · [证明入口](Reshard/Distributed.lean) · [实测读取计划](examples/dcp.json)
 
 本项目为 [PyTorch Distributed Checkpoint（DCP）](https://docs.pytorch.org/docs/2.10/distributed.checkpoint.html)
 风格的矩形张量分片生成并检查复制计划。对任意阶张量，只要完整布局检查通过，
 Lean 就能证明每个全局坐标恰好有一次写入，并且每个进程得到的局部数据都与原张量一致。
+
+恢复训练时，检查器按参数名核对 AdamW 状态，并在算术、梯度计算和输入一致的前提下，验证分片重组后的下一步更新。
+
+[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-resharding)
+
+## Lean 证明了什么
+
+| 问题 | 证明入口 |
+|---|---|
+| 复制范围是否恰好等于交集？ | [`intersection_writes_iff`、`intersection_coordinates`](Reshard/Geometry.lean) 证明读写局部坐标都在分片内，且映射回同一全局坐标。 |
+| 每个位置是否恰好属于一个分片？ | [`layoutOK_iff`、`badCell_witness`](Reshard/Layout.lean) 证明端点网格检查等价于布局合法。分片必须非空且不越界。返回的错误坐标必定有缺口或重叠。 |
+| 会不会多写、漏写或越界？ | [`Valid.exactly_once`、`Valid.no_writer_outside`、`Valid.read_safe`](Reshard/Plan.lean) 按出现次数计数，重复记录也会被检查。 |
+| 每个进程能否独立重组数据？ | [`planRanks_checked`、`checkRanks_local_reassembles`](Reshard/Distributed.lean) 验证计划生成及各进程内任意允许顺序下的执行结果。 |
+| 经由中间布局是否改变结果？ | [`via_intermediate`](Reshard/Execute.lean) 证明两次重分片和直接重分片在每个有效目标地址上的值相同。 |
+| 稠密分片的线性下标是否可逆？ | [`number_spec`、`position_spec`](Reshard/RowMajor.lean) 证明行主序转换的两个方向。 |
+
+布局检查在每个轴上取 0 以及范围内的分片起止端点。
+将任意坐标沿每个轴向下取到最近的端点，包含它的分片列表保持不变。
+因此，即使某个轴长达一万亿，只要分片很少，检查量仍然很小。
+高维张量若各轴端点都很多，端点数量的乘积仍可能很大。
 
 ## 索引指错了分片，真实加载仍能成功吗？
 
@@ -137,6 +152,13 @@ DCP 默认规划器生成六条读取记录。脚本提取各进程实际使用�
 `emit-lean` 输出一份包含解码后常量、内核判定和重组定理的 Lean 文件。
 可自行比对常量与原始记录，检查解码环节。
 
+## 目标覆盖完整仍可能读错
+
+**每个位置都恰好写入一次，恢复出的权重还会出错吗？**
+把 `[0, 1, 2, 3]` 的前半段复制两次，会得到 `[0, 1, 0, 1]`。
+两次读取都没有越界，目标也完全覆盖。[这个反例](examples/shifted.json)
+会在检查来源坐标时被拒绝。[Lean 示例](tests/Examples.lean)验证了第 3 个下标的错误值。
+
 ## 四种失败样例
 
 以下命令预期均返回状态码 1。
@@ -152,21 +174,6 @@ DCP 默认规划器生成六条读取记录。脚本提取各进程实际使用�
 [分布式检查器](Reshard/Distributed.lean)逐进程比对计划。
 [Lean 示例](tests/Examples.lean)同时演示了直接合并会漏掉的错误。
 
-## Lean 证明了什么
-
-| 问题 | 证明入口 |
-|---|---|
-| 复制范围是否恰好等于交集？ | [`intersection_writes_iff`、`intersection_coordinates`](Reshard/Geometry.lean) 证明读写局部坐标都在分片内，且映射回同一全局坐标。 |
-| 每个位置是否恰好属于一个分片？ | [`layoutOK_iff`、`badCell_witness`](Reshard/Layout.lean) 证明端点网格检查等价于布局合法。分片必须非空且不越界。返回的错误坐标必定有缺口或重叠。 |
-| 会不会多写、漏写或越界？ | [`Valid.exactly_once`、`Valid.no_writer_outside`、`Valid.read_safe`](Reshard/Plan.lean) 按出现次数计数，重复记录也会被检查。 |
-| 每个进程能否独立重组数据？ | [`planRanks_checked`、`checkRanks_local_reassembles`](Reshard/Distributed.lean) 验证计划生成及各进程内任意允许顺序下的执行结果。 |
-| 经由中间布局是否改变结果？ | [`via_intermediate`](Reshard/Execute.lean) 证明两次重分片和直接重分片在每个有效目标地址上的值相同。 |
-| 稠密分片的线性下标是否可逆？ | [`number_spec`、`position_spec`](Reshard/RowMajor.lean) 证明行主序转换的两个方向。 |
-
-布局检查在每个轴上取 0 以及范围内的分片起止端点。
-将任意坐标沿每个轴向下取到最近的端点，包含它的分片列表保持不变。
-因此，即使某个轴长达一万亿，只要分片很少，检查量仍然很小。
-高维张量若各轴端点都很多，端点数量的乘积仍可能很大。
 
 ## 完整布局的 JSON 格式与假设
 

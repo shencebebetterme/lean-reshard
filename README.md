@@ -8,6 +8,7 @@ For tensors of any rank, a successful full-plan check gives one writer per
 global cell and the correct value at every rank-local destination.
 
 For training resumes, the optimizer checker matches AdamW state to named parameters and verifies the next update after reassembly under shared arithmetic, gradient and input assumptions.
+The [stochastic continuation profile](docs/continuation.md) extends this check through the rest of a shuffled epoch with dropout and StepLR.
 
 [Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-resharding)
 
@@ -115,7 +116,7 @@ It assumes matching inputs, RNG, buffers, training mode, a deterministic
 gradient function on the whole named snapshot, the same scalar arithmetic
 and a dense gradient for every parameter.
 
-**Scope (L5 for the exported record).** The two logical ranks execute in
+**Scope of `adamw-f32-v1` (L5 for the exported record).** The two logical ranks execute in
 one process. Distributed optimizer I/O, PyTorch kernel rounding, aliasing,
 mixed precision, AMSGrad, scheduler state and RNG restoration are outside
 the proof. The capture, stable FQNs, complete export, attribution and intended
@@ -145,6 +146,49 @@ are natural numbers below 2²⁴. Exit codes are 0 for success, 1 for a state
 or certificate mismatch, and 2 for input, usage, budget or tool errors.
 Certificates support 64 KiB of JSON, 8 parameters, 64 total cells, 8 axes
 and 64 characters per name.
+
+## Can a valid AdamW restore still drift?
+
+**Yes.** One extra call to `torch.rand(1)` after restoring the CPU generator
+changed 10 of the first 15 dropout bits and all 17 updated weights.
+Every [recording](examples/continuation) passes the named AdamW check.
+The [continuation checker](scripts/continuation.py) also checks the RNG,
+sampler and learning-rate scheduler.
+
+| PyTorch 2.10 CPU recording | First weight difference from uninterrupted training |
+|---|---|
+| [Full restore](examples/continuation/replay.json) | None over three batches of 3, 3 and 2 samples |
+| [Second seed and dataset size](examples/continuation/reseeded.json) | None over two batches of 4 |
+| [Extra random draw](examples/continuation/rng-drift.json) | Step 1 |
+| [Reset sampler cursor](examples/continuation/cursor.json) or [swap two IDs](examples/continuation/order.json) | Step 1 |
+| [Omit StepLR restore](examples/continuation/scheduler.json) | Step 2. The first update uses the same rate. |
+
+```sh
+lake build
+out=$(mktemp -d)
+trace=examples/continuation/replay.json
+python3 -S scripts/continuation.py "$trace" --write "$out/Replay.lean"
+python3 -S scripts/continuation.py "$trace" --verify "$out/Replay.lean"
+python3 -S scripts/continuation.py examples/continuation/rng-drift.json  # expected exit 1
+```
+
+For accepted records, [Lean](Reshard/Continuation.lean) proves equality
+of batches, masks, losses, gradients and named AdamW states at every
+prefix of the remaining epoch.
+The proof uses the checkpoint inputs alone. It preserves shard offsets
+across successive local updates. A separate theorem recovers each batch,
+generator transition and StepLR rate from the uninterrupted run's draw
+table. The [typed tests](tests/Continuation.lean.in) remove the resumed
+measurements and check that both proofs still work. Each of the four
+fault certificates also proves a difference in first-step batch IDs,
+mask or next learning rates.
+
+**L5 for the bounded CPU record.** The two logical ranks share a process.
+The model assumes faithful exports, the same data, buffers and training
+mode, and common deterministic generator, loss, gradient and scalar
+operations. The CPU RNG algorithm and floating-point kernels remain
+external. [Recapture, wire format and limits](docs/continuation.md)
+explain the distinction between the proofs and bitwise observations.
 
 ## Replay a real topology change
 

@@ -1,0 +1,32 @@
+-- Appended only to the freshly generated local certificate.
+namespace Counterfactual
+open Reshard.Continuation ContinuationReplay
+
+def reset := { sample with restored := { sample.restored with cursor := 0 } }
+
+theorem named : Reshard.Optimizer.check reset.optimizer = true := by decide +kernel
+theorem rejected : checkpointOK reset = false := by decide +kernel
+
+/-- The result changes even though the optimizer and both observations are untouched. -/
+theorem different : ¬∀ e n, distributed reset e n = uninterrupted reset e n := by
+  intro h
+  have ids := congrArg (fun xs : List Outcome => xs.map (·.batch.ids))
+    (h ⟨⟨id, id, id, 1, Nat.add, Nat.sub, Nat.mul, Nat.div, id, Nat.pow⟩,
+        fun g n => (List.replicate n 1, g), fun _ _ => 0, fun _ _ _ _ => 0⟩ 1)
+  exact absurd ids (by decide +kernel)
+
+def blind := { sample with reference := [], resumed := [] }
+theorem inputs_only (e : Engine) (n : Nat) :
+    distributed blind e n = uninterrupted blind e n :=
+  continuation (t := blind) checked e n
+
+def baselineOnly := { sample with resumed := [] }
+theorem no_resumed_observations (e : Engine) (n : Nat) :
+    (distributed baselineOnly (replay baselineOnly e) n).map Outcome.event =
+    (baselineOnly.reference.take n).map Observation.event :=
+  replay_events (t := baselineOnly) checked baseline e n
+
+#print axioms different
+#print axioms inputs_only
+#print axioms no_resumed_observations
+end Counterfactual

@@ -225,7 +225,7 @@ shard offset, independent of its position in the list. -/
 def updateShard (f : Nat → Cell → Cell) (s : Shard) : Shard :=
   { s with cells := s.cells.mapIdx (fun i => f (s.offset + i)) }
 
-private theorem update_packed {ss : List Shard} {start : Nat} (ok : packed start ss = true)
+theorem update_packed {ss : List Shard} {start : Nat} (ok : packed start ss = true)
     (f : Nat → Cell → Cell) :
     ((ss.map (updateShard f)).flatMap Shard.cells) =
     (ss.flatMap Shard.cells).mapIdx (fun i => f (start + i)) := by

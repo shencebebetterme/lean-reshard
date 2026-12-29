@@ -18,9 +18,12 @@ lake env leanchecker Reshard Main
 "$PYTHON" -W error tests/test_cli.py
 "$PYTHON" -W error tests/test_oracle.py
 "$PYTHON" -W error tests/test_restore.py
+"$PYTHON" -W error tests/test_continuation.py
 if [[ ${1:-} == --torch || ${1:-} == --hf ]]; then
     "$PYTHON" scripts/capture.py
     "$PYTHON" tests/torch_diff.py
+    "$PYTHON" scripts/continuation_capture.py
+    "$PYTHON" tests/continuation_integration.py
 fi
 if [[ ${1:-} == --hf ]]; then
     "$PYTHON" tests/hf_integration.py

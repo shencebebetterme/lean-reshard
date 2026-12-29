@@ -1,4 +1,5 @@
 import Reshard.Certificate
+import Reshard.Continuation
 import Reshard.Distributed
 import Reshard.Optimizer
 import Reshard.Replay

@@ -85,18 +85,19 @@ def inventory(model, opt):
     return params, names
 
 
-def snapshot(model, opt):
+def snapshot(model, opt, *, scheduled=False):
     params, names = inventory(model, opt)
     export = get_optimizer_state_dict(model, opt)
     require(set(export) == {"state", "param_groups"} and set(export["state"]) == set(params),
             "DCP state keys differ from model parameters")
     rows = []
     for idx, (g, live) in enumerate(zip(export["param_groups"], opt.param_groups, strict=True)):
-        require(set(g) == set(live) == GROUP_KEYS and g["decoupled_weight_decay"] is True
+        group_keys = GROUP_KEYS | {"initial_lr"} if scheduled else GROUP_KEYS
+        require(set(g) == set(live) == group_keys and g["decoupled_weight_decay"] is True
                 and all(g[k] is False for k in DISABLED), "unsupported optimizer group")
         require(g["params"] and g["params"] == [names[id(p)] for p in live["params"]],
                 "DCP parameter group differs from live optimizer")
-        require(all(g[k] == live[k] for k in GROUP_KEYS - {"params"}) and len(g["betas"]) == 2,
+        require(all(g[k] == live[k] for k in group_keys - {"params"}) and len(g["betas"]) == 2,
                 "DCP options differ from live optimizer")
         require(all(type(x) is float for x in (g["lr"], *g["betas"], g["eps"], g["weight_decay"])),
                 "expected binary64 options")
@@ -188,12 +189,12 @@ class LocalOptimizer:
         self.opt.step()
 
 
-def local_shards(dense, workers):
+def local_shards(dense, workers, *, scheduled=False):
     """Cross-check local DCP exports against the dense model, before or after a step."""
     full = {r["info"]["name"]: r for r in dense}
     shards = {k: [] for k in full}
     for worker in workers:
-        for row in snapshot(worker.model, worker.opt):
+        for row in snapshot(worker.model, worker.opt, scheduled=scheduled):
             name = row["info"]["name"]
             cells = row["cells"]
             require(row["info"] == dict(full[name]["info"], shape=[len(cells)]),
@@ -206,7 +207,7 @@ def local_shards(dense, workers):
     return shards
 
 
-def project(before, after, origins, workers):
+def project(before, after, origins, workers, *, scheduled=False):
     # Intended layout and local observations are separate projections.
     saved, loaded = [], []
     for row in before:
@@ -214,7 +215,7 @@ def project(before, after, origins, workers):
         cut = (n + 1) // 2
         target = [dict(rank=1, offset=0, count=cut), dict(rank=0, offset=cut, count=n-cut)]
         saved.append(dict(**row, target=target))
-    shards = local_shards(after, workers)
+    shards = local_shards(after, workers, scheduled=scheduled)
     for row in after:
         name = row["info"]["name"]
         loaded.append(dict(info=row["info"], origin=origins[name], shards=shards[name]))

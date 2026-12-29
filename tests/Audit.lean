@@ -30,6 +30,13 @@ import Main
 #print axioms Reshard.Dense.verified_file
 #print axioms Reshard.Dense.packed_cover
 
+#print axioms Reshard.Continuation.coverage
+#print axioms Reshard.Continuation.preserve
+#print axioms Reshard.Continuation.step_assemble
+#print axioms Reshard.Continuation.continuation
+#print axioms Reshard.Continuation.replay_events
+#print axioms Reshard.Continuation.distinguish
+
 open Lean in
 run_cmd do
   let header := (← getEnv).header
@@ -48,7 +55,7 @@ run_cmd do
   for required in [`Reshard.Geometry, `Reshard.Layout, `Reshard.Plan, `Reshard.Execute,
       `Reshard.Distributed, `Reshard.Json, `Reshard.Report, `Reshard.RowMajor, `Reshard.Replay,
       `Reshard.Certificate, `Reshard.Requests, `Reshard.Dense, `Reshard.Routing, `Reshard.Shards,
-      `Reshard.Restore, `Reshard.RestoreCertificate, `Reshard.Optimizer, `Reshard, `Main] do
+      `Reshard.Restore, `Reshard.RestoreCertificate, `Reshard.Optimizer, `Reshard.Continuation, `Reshard, `Main] do
     unless seen.contains required do throwError "missing module {required}"
   if count == 0 then throwError "no imported theorems"
   logInfo m!"Audited {seen.size} modules, {count} theorem declarations including generated helpers"

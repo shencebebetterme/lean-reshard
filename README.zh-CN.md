@@ -7,6 +7,7 @@
 Lean 就能证明每个全局坐标恰好有一次写入，并且每个进程得到的局部数据都与原张量一致。
 
 恢复训练时，检查器按参数名核对 AdamW 状态，并在算术、梯度计算和输入一致的前提下，验证分片重组后的下一步更新。
+[随机续训验证](docs/continuation.zh-CN.md)将检查扩展到本轮剩余的全部乱序批次，覆盖 dropout 和 StepLR。
 
 [复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-resharding)
 
@@ -99,7 +100,7 @@ PYTHON=.venv/bin/python scripts/check_optimizer.sh --torch  # 见 requirements-t
 证明使用分片连续覆盖性质，更新含偏差校正和解耦权重衰减。假定输入、随机数状态、
 模型缓冲区和训练模式一致，使用相同的标量算术和确定性全局梯度函数，每个参数都有稠密梯度。
 
-**验证范围（导出记录达到 L5）。** 两个逻辑进程在单进程内运行。
+**`adamw-f32-v1` 的验证范围（导出记录达到 L5）。** 两个逻辑进程在单进程内运行。
 分布式优化器实际读写、PyTorch 内核舍入、存储别名、混合精度、AMSGrad、调度器状态及
 随机数恢复不在证明范围内。采集程序、名称稳定性、导出完整性、来源归属及预期布局仍需信任。
 如果两边同时漏掉同一个参数，剩余数据可能构成一个较小模型的有效记录。请保存可信的原始导出文件。
@@ -120,6 +121,42 @@ binary32 无符号位模式。组号从零连续编号，五项配置均为非�
 两个 beta 均小于 1，步数为小于 2²⁴ 的自然数。退出码 0 表示通过，1 表示状态或证书不匹配，
 2 表示输入、用法、预算或工具错误。证书支持最多 64 KiB 的 JSON、8 个参数、共 64 个单元，
 每个名称最多 64 个字符、张量最多 8 维。
+
+## AdamW 状态正确，续训仍会偏离吗？
+
+**会。** 恢复 CPU 随机数生成器后多调用一次 `torch.rand(1)`，首批 15 个
+dropout 掩码位中有 10 个改变，更新后 17 个权重全部偏离连续训练。
+[六份实测记录](examples/continuation)都通过了按名称核对 AdamW 的检查。
+[续训检查器](scripts/continuation.py)还核对随机状态、采样器和学习率调度器。
+
+| PyTorch 2.10 CPU 实测 | 首次出现权重差异的续训步 |
+|---|---|
+| [完整恢复](examples/continuation/replay.json) | 三批分别为 3、3、2 个样本，均一致 |
+| [更换种子和数据集大小](examples/continuation/reseeded.json) | 两批各 4 个样本，均一致 |
+| [多取一个随机数](examples/continuation/rng-drift.json) | 第 1 步 |
+| [重置采样游标](examples/continuation/cursor.json)或[交换两个样本编号](examples/continuation/order.json) | 第 1 步 |
+| [漏恢复 StepLR](examples/continuation/scheduler.json) | 第 2 步。首次更新使用的学习率仍相同。 |
+
+```sh
+lake build
+out=$(mktemp -d)
+trace=examples/continuation/replay.json
+python3 -S scripts/continuation.py "$trace" --write "$out/Replay.lean"
+python3 -S scripts/continuation.py "$trace" --verify "$out/Replay.lean"
+python3 -S scripts/continuation.py examples/continuation/rng-drift.json  # 预期退出码 1
+```
+
+对通过检查的记录，[Lean 证明](Reshard/Continuation.lean)仅使用检查点输入，推出本轮剩余批次的任意前缀中，
+样本编号、掩码、损失、梯度和按名称查找的 AdamW 状态均相等。证明跟踪多步局部更新，
+验证分片偏移持续有效。另一条定理仅用连续训练侧的随机抽样表，就能还原每个批次、
+随机状态转移和 StepLR 学习率。[类型化测试](tests/Continuation.lean.in)
+移除恢复侧的实测输出后，两条证明依然成立。四份故障证书还分别证明，首步样本编号、
+掩码或下一学习率已经存在差异。
+
+**有界 CPU 记录达到 L5。** 两个逻辑 rank 共用一个 CPU 进程。假定导出可信、数据、
+缓冲区和训练模式相同，双方共用确定性的随机状态转移、损失、梯度和标量运算。
+CPU 随机算法与浮点内核仍在证明范围之外。
+[复采、文件格式与边界](docs/continuation.zh-CN.md)说明了形式化结论和实测位比较各自能保证什么。
 
 ## 重放一次真实的进程数变化
 

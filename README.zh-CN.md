@@ -1,6 +1,6 @@
 # Lean Checkpoint Resharding · 分布式检查点重分片
 
-[English](README.md) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md) · [证明入口](Reshard/Distributed.lean) · [实测读取计划](examples/dcp.json)
+[English](README.md) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md) · [HF 分片恢复](docs/hugging-face.zh-CN.md) · [证明入口](Reshard/Distributed.lean) · [实测读取计划](examples/dcp.json)
 
 **每个位置都恰好写入一次，恢复出的权重还会出错吗？**
 把 `[0, 1, 2, 3]` 的前半段复制两次，会得到 `[0, 1, 0, 1]`。
@@ -8,8 +8,40 @@
 会在检查来源坐标时被拒绝。[Lean 示例](tests/Examples.lean)验证了第 3 个下标的错误值。
 
 本项目为 [PyTorch Distributed Checkpoint（DCP）](https://docs.pytorch.org/docs/2.10/distributed.checkpoint.html)
-风格的矩形张量分片生成并检查复制计划。对任意阶张量，只要检查通过，
+风格的矩形张量分片生成并检查复制计划。对任意阶张量，只要完整布局检查通过，
 Lean 就能证明每个全局坐标恰好有一次写入，并且每个进程得到的局部数据都与原张量一致。
+
+## 索引指错了分片，真实加载仍能成功吗？
+
+可以。[CPU 实测](tests/hf_integration.py)把 Hub 索引里两个张量对应的文件名互换，
+DCP 加载的所有位仍与原值相同。这个版本的
+[PyTorch 读取器](https://github.com/pytorch/pytorch/blob/449b1768410104d3ed79d3bcfe4ba1d65c7f22c0/torch/distributed/checkpoint/hf_storage.py)
+会扫描分片文件来定位张量。Lean 同时核对索引声明、磁盘文件头和各进程实际使用的文件。
+
+```sh
+lake build reshard
+bin=.lake/build/bin/reshard
+trace=examples/hf/restore.json
+index=examples/hf/model.safetensors.index.json
+"$bin" restore "$trace" "$index"
+"$bin" emit-restore "$trace" "$index" norm.weight | lake env lean --stdin
+"$bin" restore "$trace" examples/hf/swapped.index.json   # 预期返回 1
+"$bin" requests examples/requests.json
+```
+
+[Hugging Face Hub 实际导出五个张量](scripts/hf_capture.py)，分别存入三个小型
+safetensors 文件。三个 DCP 进程各自恢复一块按列切分的 BF16 张量、
+一块按行切分的 F16 张量和一份完整的 F32 副本。75 个选中的元素含副本共对应
+**85 个局部原始字**。[字节定理](Reshard/Dense.lean)将每个观测字节对应到源文件中的
+合法位置。[离线测试](tests/test_restore.py)对 160 个不同的选中字节逐个做单独改动，
+核对检查器指出的出错元素地址。
+
+对于任意局部请求或副本，`requests` 检查每个被请求的缓冲区位置恰好写入一次。
+[证明](Reshard/Requests.lean)还保证未请求的缓冲区保持原样。
+要求目标分片完整覆盖全局张量且彼此不重叠时，请使用 `check`。
+
+[加载指南、版本、适用范围和自定义采集方法](docs/hugging-face.zh-CN.md)。
+**导出的恢复证书会包含整个选中分片**，包括同一文件内的其他权重。
 
 ## 恢复训练时，优化器状态跟对了参数吗？
 
@@ -115,7 +147,7 @@ DCP 默认规划器生成六条读取记录。脚本提取各进程实际使用�
 因此，即使某个轴长达一万亿，只要分片很少，检查量仍然很小。
 高维张量若各轴端点都很多，端点数量的乘积仍可能很大。
 
-## 输入格式与假设
+## 完整布局的 JSON 格式与假设
 
 * [布局文件](examples/layout.json)包含 `version: 1`、非空张量名 `fqn`、全局形状
   `size`、有序保存分片 `saved` 和按进程顺序排列的 `ranks`。
@@ -136,7 +168,8 @@ DCP 默认规划器生成六条读取记录。脚本提取各进程实际使用�
   重组定理允许任意元素类型，前提是源数据稳定、逻辑缓冲区相互独立、复制不改变元素值。
 * 证明从解码后的有类型结构开始。JSON 适配、采集脚本、DCP 实现、存储完整性、
   机器字长下的地址计算、并发写入和设备传输均在证明范围之外。
-  命令行只读取 JSON，不会反序列化外部检查点。
+  版本 1 只读取 JSON。独立的版本 2 恢复命令直接读取稠密 safetensors 分片。
+  两种模式都不加载 Python pickle。
 
 文件名 `-` 表示从标准输入读取。`batch plan` 和 `batch check` 逐行处理 JSON，
 返回所有状态码中的最大值。成功返回 0，布局、计划或重放检查失败返回 1，
@@ -153,6 +186,8 @@ scripts/check.sh                    # Lean 和 Python 3.10+，无需网络
 python3.13 -m venv .venv            # 可选的 Linux CPU/Gloo 实测环境
 .venv/bin/python -m pip install --only-binary=:all: -r requirements-torch.txt
 PYTHON=.venv/bin/python scripts/check.sh --torch
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-hf.txt
+PYTHON=.venv/bin/python scripts/check.sh --hf  # 含 --torch 和真实 Hub 读取测试
 ```
 
 默认测试包括 `leanchecker`、[公理依赖审计](tests/Audit.lean)、内核证书及篡改反例，

@@ -6,22 +6,28 @@ namespace Reshard.Wire
 
 variable {n : Nat}
 
-private def listLit (xs : List String) := "[" ++ String.intercalate ", " xs ++ "]"
+namespace Literal
 
-private def pointLit (v : Point n) := "#v" ++ listLit (v.toList.map toString)
+def listLit (xs : List String) := "[" ++ String.intercalate ", " xs ++ "]"
 
-private def indexLit (k : Index n) :=
+def pointLit (v : Point n) := "#v" ++ listLit (v.toList.map toString)
+
+def indexLit (k : Index n) :=
   s!"⟨tensorName, {pointLit k.offset}, {k.index}⟩"
 
-private def chunkLit (c : Chunk n) :=
+def chunkLit (c : Chunk n) :=
   s!"⟨{indexLit c.key}, {pointLit c.sizes}⟩"
 
-private def itemLit (r : Item n) :=
+def itemLit (r : Item n) :=
   s!"⟨{indexLit r.storage_index}, {indexLit r.dest_index}, {pointLit r.storage_offsets}, " ++
     s!"{pointLit r.dest_offsets}, {pointLit r.lengths}⟩"
 
-private def rankLit (r : Rank n) :=
+def rankLit (r : Rank n) :=
   s!"⟨{listLit (r.chunks.map chunkLit)}, {listLit (r.items.map itemLit)}⟩"
+
+end Literal
+
+open Literal
 
 /-- For accepted plans, every emitted index has the single tensor name assigned by decoding. -/
 def certificate (t : Trace n) : Except String String := do

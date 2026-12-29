@@ -1,0 +1,3 @@
+# Install after requirements-torch.txt in the same isolated environment.
+huggingface_hub==1.6.0
+safetensors==0.7.0

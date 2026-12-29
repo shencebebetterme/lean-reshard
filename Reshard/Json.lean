@@ -59,7 +59,7 @@ def vector (rank : Nat) (xs : Array Nat) : Except String (Point rank) :=
 private def coordinates (rank : Nat) (j : Json) (name : String) : Except String (Point rank) := do
   vector rank (← j.getObjValAs? (Array Nat) name)
 
-private def chunks (rank : Nat) (fqn : String) (j : Json) : Except String (List (Chunk rank)) := do
+def chunks (rank : Nat) (fqn : String) (j : Json) : Except String (List (Chunk rank)) := do
   (← j.getArr?).toList.mapIdxM fun idx c => do
     fields c ["offsets", "sizes"]
     return ⟨⟨fqn, ← coordinates rank c "offsets", idx⟩, ← coordinates rank c "sizes"⟩
@@ -68,7 +68,7 @@ private def readIndex (rank : Nat) (j : Json) : Except String (Index rank) := do
   fields j ["fqn", "offset", "index"]
   return ⟨← j.getObjValAs? String "fqn", ← coordinates rank j "offset", ← j.getObjValAs? Nat "index"⟩
 
-private def readItem (rank : Nat) (j : Json) : Except String (Item rank) := do
+def readItem (rank : Nat) (j : Json) : Except String (Item rank) := do
   fields j ["type", "storage_index", "dest_index", "storage_offsets", "dest_offsets", "lengths"]
   unless (← j.getObjValAs? String "type") == "TENSOR" do throw "only TENSOR reads are supported"
   return ⟨← readIndex rank (← j.getObjVal? "storage_index"),

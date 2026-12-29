@@ -17,6 +17,19 @@ import Main
 #print axioms Reshard.RowMajor.number_spec
 #print axioms Reshard.RowMajor.position_spec
 
+#print axioms Reshard.checkRequests_writer
+#print axioms Reshard.checkRequests_single
+#print axioms Reshard.checkRequests_replicas
+#print axioms Reshard.checkRequests_untouched
+#print axioms Reshard.Dense.wordLE_byte
+#print axioms Reshard.Dense.verify_cell
+#print axioms Reshard.Dense.verify_byte
+#print axioms Reshard.Dense.verify_process
+#print axioms Reshard.Dense.verify_shards
+#print axioms Reshard.Dense.verify_replicas
+#print axioms Reshard.Dense.verified_file
+#print axioms Reshard.Dense.packed_cover
+
 open Lean in
 run_cmd do
   let header := (← getEnv).header
@@ -34,7 +47,8 @@ run_cmd do
               throwError "unexpected axiom {dep} in {info.name}"
   for required in [`Reshard.Geometry, `Reshard.Layout, `Reshard.Plan, `Reshard.Execute,
       `Reshard.Distributed, `Reshard.Json, `Reshard.Report, `Reshard.RowMajor, `Reshard.Replay,
-      `Reshard.Certificate, `Reshard, `Main] do
+      `Reshard.Certificate, `Reshard.Requests, `Reshard.Dense, `Reshard.Routing, `Reshard.Shards,
+      `Reshard.Restore, `Reshard.RestoreCertificate, `Reshard.Optimizer, `Reshard, `Main] do
     unless seen.contains required do throwError "missing module {required}"
   if count == 0 then throwError "no imported theorems"
   logInfo m!"Audited {seen.size} modules, {count} theorem declarations including generated helpers"

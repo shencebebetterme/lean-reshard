@@ -1,6 +1,6 @@
 # Lean Checkpoint Resharding
 
-[中文](README.zh-CN.md) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio) · [Proof entry point](Reshard/Distributed.lean) · [Captured plan](examples/dcp.json)
+[中文](README.zh-CN.md) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio) · [HF shard restore](docs/hugging-face.md) · [Proof entry point](Reshard/Distributed.lean) · [Captured plan](examples/dcp.json)
 
 **Every cell is written exactly once. Could the restored weights still be wrong?**
 Yes. Copying the first half of `[0, 1, 2, 3]` twice gives `[0, 1, 0, 1]`.
@@ -10,8 +10,45 @@ passes a destination coverage test and fails the source coordinate check.
 
 This project plans and checks rectangular tensor copies in the style of
 [PyTorch Distributed Checkpoint (DCP)](https://docs.pytorch.org/docs/2.10/distributed.checkpoint.html).
-For any tensor rank, the proofs connect a successful check to one writer per
+For tensors of any rank, a successful full-plan check gives one writer per
 global cell and the correct value at every rank-local destination.
+
+## Can a real load succeed with the wrong shard index?
+
+Yes. In the [live CPU test](tests/hf_integration.py), swapping two filenames
+in the Hub index left every DCP output bit unchanged. The pinned
+[PyTorch reader](https://github.com/pytorch/pytorch/blob/449b1768410104d3ed79d3bcfe4ba1d65c7f22c0/torch/distributed/checkpoint/hf_storage.py)
+discovers weights by scanning the shard files. Lean checks the declared
+index, actual headers, and each process's observed route together.
+
+```sh
+lake build reshard
+bin=.lake/build/bin/reshard
+trace=examples/hf/restore.json
+index=examples/hf/model.safetensors.index.json
+"$bin" restore "$trace" "$index"
+"$bin" emit-restore "$trace" "$index" norm.weight | lake env lean --stdin
+"$bin" restore "$trace" examples/hf/swapped.index.json   # expected exit 1
+"$bin" requests examples/requests.json
+```
+
+[Hugging Face Hub exported five tensors](scripts/hf_capture.py) in three
+tiny safetensors files. Three DCP processes restored a BF16 column shard,
+an F16 row shard and an F32 replica each. The 75 selected elements produced
+**85 local words**, including the replicated values. The [byte theorem](Reshard/Dense.lean)
+links each observed byte to an in-bounds location in the source file. The
+[offline tests](tests/test_restore.py) change each of 160 distinct selected
+bytes independently and verify the reported word address.
+
+For arbitrary partial or replicated destination layouts, `requests` checks
+one write per requested buffer cell. [The proof](Reshard/Requests.lean)
+also shows that unrequested buffers remain unchanged. Use `check` when the
+targets must form an exact global partition.
+
+[Restore guide, version pins and limits](docs/hugging-face.md) ·
+[Reproduce with your own small checkpoint](docs/hugging-face.md#capture-a-local-checkpoint).
+**An emitted restore certificate embeds the complete selected shard**,
+including any other weights in the same file.
 
 ## Does training resume with the right optimizer state?
 
@@ -131,7 +168,7 @@ axis preserves its complete list of owners. This keeps a trillion-element
 axis practical with a few shards. The product of distinct endpoint counts
 can still be large in high dimensions.
 
-## Trace format and assumptions
+## Full-plan JSON format and assumptions
 
 * A [layout](examples/layout.json) has exactly `version: 1`, a nonempty tensor
   `fqn`, the global `size`, ordered `saved` chunks, and `ranks` in process order.
@@ -157,7 +194,8 @@ can still be large in high dimensions.
 * The proof starts at the typed data structures. The JSON adapter, capture
   script, DCP implementation, storage integrity, address arithmetic in a
   machine word, concurrent writes and device transfers are outside the proof.
-  The CLI reads JSON only. It never deserializes arbitrary checkpoints.
+  Version 1 reads JSON only. The separate version 2 restore command reads
+  dense safetensors files directly. Neither mode loads Python pickles.
 
 `-` reads a document from standard input. `batch plan` and `batch check`
 read one document per line and return the largest status. Exit codes are 0
@@ -177,6 +215,8 @@ scripts/check.sh                    # Lean and Python 3.10+, no network
 python3.13 -m venv .venv            # optional Linux CPU/Gloo checks
 .venv/bin/python -m pip install --only-binary=:all: -r requirements-torch.txt
 PYTHON=.venv/bin/python scripts/check.sh --torch
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-hf.txt
+PYTHON=.venv/bin/python scripts/check.sh --hf  # includes --torch and live Hub restores
 ```
 
 The default suite runs `leanchecker`, an [axiom audit](tests/Audit.lean),

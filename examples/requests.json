@@ -1,0 +1,223 @@
+{
+  "version": 1,
+  "fqn": "v",
+  "size": [
+    6
+  ],
+  "saved": [
+    {
+      "offsets": [
+        0
+      ],
+      "sizes": [
+        3
+      ]
+    },
+    {
+      "offsets": [
+        3
+      ],
+      "sizes": [
+        3
+      ]
+    }
+  ],
+  "ranks": [
+    {
+      "chunks": [
+        {
+          "offsets": [
+            1
+          ],
+          "sizes": [
+            4
+          ]
+        },
+        {
+          "offsets": [
+            2
+          ],
+          "sizes": [
+            2
+          ]
+        }
+      ],
+      "items": [
+        {
+          "type": "TENSOR",
+          "storage_index": {
+            "fqn": "v",
+            "offset": [
+              0
+            ],
+            "index": 0
+          },
+          "dest_index": {
+            "fqn": "v",
+            "offset": [
+              1
+            ],
+            "index": 0
+          },
+          "storage_offsets": [
+            1
+          ],
+          "dest_offsets": [
+            0
+          ],
+          "lengths": [
+            2
+          ]
+        },
+        {
+          "type": "TENSOR",
+          "storage_index": {
+            "fqn": "v",
+            "offset": [
+              3
+            ],
+            "index": 1
+          },
+          "dest_index": {
+            "fqn": "v",
+            "offset": [
+              1
+            ],
+            "index": 0
+          },
+          "storage_offsets": [
+            0
+          ],
+          "dest_offsets": [
+            2
+          ],
+          "lengths": [
+            2
+          ]
+        },
+        {
+          "type": "TENSOR",
+          "storage_index": {
+            "fqn": "v",
+            "offset": [
+              0
+            ],
+            "index": 0
+          },
+          "dest_index": {
+            "fqn": "v",
+            "offset": [
+              2
+            ],
+            "index": 1
+          },
+          "storage_offsets": [
+            2
+          ],
+          "dest_offsets": [
+            0
+          ],
+          "lengths": [
+            1
+          ]
+        },
+        {
+          "type": "TENSOR",
+          "storage_index": {
+            "fqn": "v",
+            "offset": [
+              3
+            ],
+            "index": 1
+          },
+          "dest_index": {
+            "fqn": "v",
+            "offset": [
+              2
+            ],
+            "index": 1
+          },
+          "storage_offsets": [
+            0
+          ],
+          "dest_offsets": [
+            1
+          ],
+          "lengths": [
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "chunks": [
+        {
+          "offsets": [
+            1
+          ],
+          "sizes": [
+            4
+          ]
+        }
+      ],
+      "items": [
+        {
+          "type": "TENSOR",
+          "storage_index": {
+            "fqn": "v",
+            "offset": [
+              0
+            ],
+            "index": 0
+          },
+          "dest_index": {
+            "fqn": "v",
+            "offset": [
+              1
+            ],
+            "index": 0
+          },
+          "storage_offsets": [
+            1
+          ],
+          "dest_offsets": [
+            0
+          ],
+          "lengths": [
+            2
+          ]
+        },
+        {
+          "type": "TENSOR",
+          "storage_index": {
+            "fqn": "v",
+            "offset": [
+              3
+            ],
+            "index": 1
+          },
+          "dest_index": {
+            "fqn": "v",
+            "offset": [
+              1
+            ],
+            "index": 0
+          },
+          "storage_offsets": [
+            0
+          ],
+          "dest_offsets": [
+            2
+          ],
+          "lengths": [
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "chunks": [],
+      "items": []
+    }
+  ]
+}

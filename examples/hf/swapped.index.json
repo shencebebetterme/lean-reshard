@@ -1,0 +1,12 @@
+{
+  "metadata": {
+    "total_size": 204
+  },
+  "weight_map": {
+    "embed.weight": "model-00002-of-00003.safetensors",
+    "head.weight": "model-00001-of-00003.safetensors",
+    "head.bias": "model-00002-of-00003.safetensors",
+    "norm.weight": "model-00003-of-00003.safetensors",
+    "extra.step": "model-00003-of-00003.safetensors"
+  }
+}

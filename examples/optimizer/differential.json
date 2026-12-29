@@ -1,0 +1,185 @@
+{
+  "torch": "2.10.0+cpu",
+  "cases": [
+    {
+      "order": [
+        "left",
+        "right",
+        "skip"
+      ],
+      "restore": "dcp",
+      "changed_next_weights": [],
+      "check": {
+        "cells": 17,
+        "parameters": 4,
+        "valid": true
+      }
+    },
+    {
+      "order": [
+        "left",
+        "right",
+        "skip"
+      ],
+      "restore": "positional",
+      "changed_next_weights": [],
+      "check": {
+        "cells": 17,
+        "parameters": 4,
+        "valid": true
+      }
+    },
+    {
+      "order": [
+        "left",
+        "skip",
+        "right"
+      ],
+      "restore": "dcp",
+      "changed_next_weights": [],
+      "check": {
+        "cells": 17,
+        "parameters": 4,
+        "valid": true
+      }
+    },
+    {
+      "order": [
+        "left",
+        "skip",
+        "right"
+      ],
+      "restore": "positional",
+      "changed_next_weights": [
+        "right",
+        "skip"
+      ],
+      "check": {
+        "detail": "skip: optimizer state came from right",
+        "valid": false
+      }
+    },
+    {
+      "order": [
+        "right",
+        "left",
+        "skip"
+      ],
+      "restore": "dcp",
+      "changed_next_weights": [],
+      "check": {
+        "cells": 17,
+        "parameters": 4,
+        "valid": true
+      }
+    },
+    {
+      "order": [
+        "right",
+        "left",
+        "skip"
+      ],
+      "restore": "positional",
+      "changed_next_weights": [
+        "left",
+        "right"
+      ],
+      "check": {
+        "detail": "right: optimizer state came from left",
+        "valid": false
+      }
+    },
+    {
+      "order": [
+        "right",
+        "skip",
+        "left"
+      ],
+      "restore": "dcp",
+      "changed_next_weights": [],
+      "check": {
+        "cells": 17,
+        "parameters": 4,
+        "valid": true
+      }
+    },
+    {
+      "order": [
+        "right",
+        "skip",
+        "left"
+      ],
+      "restore": "positional",
+      "changed_next_weights": [
+        "left",
+        "right",
+        "skip"
+      ],
+      "check": {
+        "detail": "right: optimizer state came from left",
+        "valid": false
+      }
+    },
+    {
+      "order": [
+        "skip",
+        "left",
+        "right"
+      ],
+      "restore": "dcp",
+      "changed_next_weights": [],
+      "check": {
+        "cells": 17,
+        "parameters": 4,
+        "valid": true
+      }
+    },
+    {
+      "order": [
+        "skip",
+        "left",
+        "right"
+      ],
+      "restore": "positional",
+      "changed_next_weights": [
+        "left",
+        "right",
+        "skip"
+      ],
+      "check": {
+        "detail": "skip: optimizer state came from left",
+        "valid": false
+      }
+    },
+    {
+      "order": [
+        "skip",
+        "right",
+        "left"
+      ],
+      "restore": "dcp",
+      "changed_next_weights": [],
+      "check": {
+        "cells": 17,
+        "parameters": 4,
+        "valid": true
+      }
+    },
+    {
+      "order": [
+        "skip",
+        "right",
+        "left"
+      ],
+      "restore": "positional",
+      "changed_next_weights": [
+        "left",
+        "skip"
+      ],
+      "check": {
+        "detail": "skip: optimizer state came from left",
+        "valid": false
+      }
+    }
+  ]
+}

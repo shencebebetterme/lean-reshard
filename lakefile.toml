@@ -1,6 +1,6 @@
 name = "lean-resharding"
 version = "0.1.0"
-defaultTargets = ["Reshard", "reshard"]
+defaultTargets = ["Reshard", "reshard", "resume"]
 
 [leanOptions]
 warningAsError = true
@@ -11,3 +11,7 @@ name = "Reshard"
 [[lean_exe]]
 name = "reshard"
 root = "Main"
+
+[[lean_exe]]
+name = "resume"
+root = "Resume"

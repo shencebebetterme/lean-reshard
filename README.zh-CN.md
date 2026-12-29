@@ -11,6 +11,48 @@
 风格的矩形张量分片生成并检查复制计划。对任意阶张量，只要检查通过，
 Lean 就能证明每个全局坐标恰好有一次写入，并且每个进程得到的局部数据都与原张量一致。
 
+## 恢复训练时，优化器状态跟对了参数吗？
+
+同形权重都能正确载入，AdamW 的一阶、二阶矩仍可能被交换。
+[按位置加载的实测记录](examples/optimizer/positional.json)中，`right` 接收了
+`left` 的状态，下一步两个权重都偏离连续训练。
+[按名称恢复的 DCP 记录](examples/optimizer/adam.json)在同样的逆序下保持一致。
+
+```sh
+lake build resume
+bin=.lake/build/bin/resume
+"$bin" check examples/optimizer/adam.json
+"$bin" check examples/optimizer/positional.json  # 预期退出码 1
+"$bin" emit-lean examples/optimizer/adam.json | lake env lean --stdin
+scripts/check_optimizer.sh
+PYTHON=.venv/bin/python scripts/check_optimizer.sh --torch  # 见 requirements-torch.txt
+```
+
+[采集程序](scripts/optimizer_capture.py)在 CPU 上用 autograd 训练两组共四个参数，
+其中一个参数晚一步开始。恢复前后调用 DCP 的 `get_optimizer_state_dict`
+导出状态，再实际执行第四步。[三个同形参数的六种排列](examples/optimizer/differential.json)
+使用 DCP 的 `set_optimizer_state_dict` 均逐位保持权重、两个矩和步数。
+使用 `Optimizer.load_state_dict` 时只有原序一致，五个分歧案例都被拒绝。
+离线测试还包含 26 个变异、公理审计以及篡改一个矩后的内核拒绝测试。
+
+**验证范围（导出记录达到 L5）。** [Lean 模型](Reshard/Optimizer.lean)证明通过检查后，
+按全限定名查找的参数（`by_name`）与各进程局部单元（`local_cell`）均对应保存值。
+假定输入、随机数状态、模型缓冲区、训练模式及确定性梯度和算术函数一致，
+`next_step` 和 `next_local` 证明含偏差校正、解耦权重衰减、双矩和对应全局梯度切片的
+AdamW 更新一致。模型假定每个参数都有稠密梯度，步数增加一次。
+证明从类型化记录开始，信任导出完整性、名称稳定性、来源归属及预期布局。
+两个逻辑进程的分片由单进程 `tensor_split` 得到。分布式优化器读写、存储别名、
+混合精度、AMSGrad、调度器状态、PyTorch 内核舍入及随机数恢复不在证明范围内。
+
+[命令行](Resume.lean)接受文件或 `-` 的严格 `adamw-f32-v1` JSON。
+`saved` 存放完整行主序单元和目标映射。`loaded` 标明当前参数名、优化器来源
+`origin` 及按全局偏移排列的非空分片，每个进程至多一片。
+每个单元依次保存权重、exp_avg、exp_avg_sq 的 binary32 无符号位模式，
+五项组配置使用 binary64 位模式，步数为小于 2²⁴ 的自然数。
+检查包括参数组号、配置、形状、来源、目标进程及其偏移和长度、载荷。
+退出码 0 表示通过，1 表示不匹配，2 表示输入、用法或预算错误。
+内核证书支持最多 8 个参数、共 64 个单元，每个名称最多 64 个字符、张量最多 8 维。
+
 ## 重放一次真实的进程数变化
 
 用 [Elan](https://github.com/leanprover/elan) 安装仓库锁定的 Lean 4.35.0。

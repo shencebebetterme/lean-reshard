@@ -13,6 +13,57 @@ This project plans and checks rectangular tensor copies in the style of
 For any tensor rank, the proofs connect a successful check to one writer per
 global cell and the correct value at every rank-local destination.
 
+## Does training resume with the right optimizer state?
+
+Two same-shaped weights can load correctly while AdamW silently swaps their
+moments. In the [positional restore](examples/optimizer/positional.json),
+`right` inherits `left`'s state. The next update changes both weights relative
+to uninterrupted training. The [named DCP restore](examples/optimizer/adam.json)
+preserves the update even with that order reversed.
+
+```sh
+lake build resume
+bin=.lake/build/bin/resume
+"$bin" check examples/optimizer/adam.json
+"$bin" check examples/optimizer/positional.json  # expected exit 1
+"$bin" emit-lean examples/optimizer/adam.json | lake env lean --stdin
+scripts/check_optimizer.sh
+PYTHON=.venv/bin/python scripts/check_optimizer.sh --torch  # requirements-torch.txt
+```
+
+The [capture](scripts/optimizer_capture.py) trains four CPU parameters in two
+groups with autograd, including one late-starting parameter. It exports DCP
+`get_optimizer_state_dict` before and after loading, then runs a fourth step.
+Across [all six orders of three equal-shaped tensors](examples/optimizer/differential.json),
+DCP `set_optimizer_state_dict` preserves all weights, moments and steps bit
+for bit. With `Optimizer.load_state_dict`, only the original order does so.
+All five divergent cases are rejected. The offline suite includes 26 mutations,
+an axiom audit and a kernel test that changes a single saved moment.
+
+**Scope (L5 for the exported record).** [The Lean model](Reshard/Optimizer.lean)
+proves that accepted records recover every named parameter (`by_name`) and
+rank-local cell (`local_cell`). Under identical input, RNG, buffers, training
+mode and deterministic gradient and arithmetic functions, `next_step` and
+`next_local` give the same bias-corrected AdamW update, including decoupled
+decay, both moments and the corresponding global gradient slice. The dense
+model increments each parameter's step once. It assumes all gradients present.
+The theorem starts at typed records and assumes faithful complete exports,
+stable FQNs, source attribution and intended layout. The two logical rank
+slices use `tensor_split` on a single process. Distributed optimizer I/O,
+aliasing, mixed precision, AMSGrad, scheduler state, PyTorch kernel rounding
+and RNG restoration are outside this claim.
+
+[The CLI](Resume.lean) reads strict `adamw-f32-v1` JSON from a file or `-`.
+`saved` holds full row-major cells and the intended target map. Each `loaded`
+entry identifies the live name, optimizer source `origin`, and nonempty shards
+in global offset order, at most one per rank. Each cell is a triple of
+unsigned binary32 words for weight, exp_avg and exp_avg_sq. The five group
+options use binary64 words. Steps are natural numbers below 2²⁴. The checker
+compares group indices, options, shape, provenance, target rank/offset/count
+and payload. Exit codes are 0 for success, 1 for mismatch, 2 for input,
+usage or budget errors. Kernel certificates support up to 8 parameters,
+64 total cells, 8 axes and 64 characters per name.
+
 ## Replay a real topology change
 
 [Install Elan](https://github.com/leanprover/elan) with the pinned Lean 4.35.0

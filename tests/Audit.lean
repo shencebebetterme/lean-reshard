@@ -30,6 +30,13 @@ import Main
 #print axioms Reshard.Dense.verified_file
 #print axioms Reshard.Dense.packed_cover
 
+#print axioms Reshard.Continuation.Update.necessary
+#print axioms Reshard.Continuation.Update.check_iff
+#print axioms Reshard.Continuation.Update.impossible
+#print axioms Reshard.Continuation.update_at
+#print axioms Reshard.Continuation.rate_present
+#print axioms Reshard.Continuation.update_coverage
+#print axioms Reshard.Continuation.consistent_updates
 #print axioms Reshard.Continuation.coverage
 #print axioms Reshard.Continuation.preserve
 #print axioms Reshard.Continuation.step_assemble
@@ -55,7 +62,8 @@ run_cmd do
   for required in [`Reshard.Geometry, `Reshard.Layout, `Reshard.Plan, `Reshard.Execute,
       `Reshard.Distributed, `Reshard.Json, `Reshard.Report, `Reshard.RowMajor, `Reshard.Replay,
       `Reshard.Certificate, `Reshard.Requests, `Reshard.Dense, `Reshard.Routing, `Reshard.Shards,
-      `Reshard.Restore, `Reshard.RestoreCertificate, `Reshard.Optimizer, `Reshard.Continuation, `Reshard, `Main] do
+      `Reshard.Restore, `Reshard.RestoreCertificate, `Reshard.Optimizer,
+      `Reshard.UpdateConsistency, `Reshard.Continuation, `Reshard, `Main] do
     unless seen.contains required do throwError "missing module {required}"
   if count == 0 then throwError "no imported theorems"
   logInfo m!"Audited {seen.size} modules, {count} theorem declarations including generated helpers"

@@ -57,7 +57,7 @@ against binary64 multiplication.
 
 ## Read the certificate
 
-The [library](../Reshard/Continuation.lean) separates four claims.
+The [library](../Reshard/Continuation.lean) separates five claims.
 
 1. `continuation` uses only `checkpointOK`. The named optimizer check
    establishes initial lookup equality and packed shard offsets. The
@@ -76,9 +76,13 @@ The [library](../Reshard/Continuation.lean) separates four claims.
    invalidate the conclusion while all named optimizer checks still pass.
 3. `recorded` compares the two observed histories bit for bit. `coverage`
    derives the entire remaining sampler suffix, with no repeated IDs. The
-   [offline suite](../tests/test_continuation.py) checks 32 semantic
-   mutations in Lean, including matching edits to both histories.
-4. `distinguish` handles all four captured faults. Both histories must
+   [offline suite](../tests/test_continuation.py) checks 32 mutations of the
+   state and observations and eight conflicting scalar updates in Lean.
+4. [`Update.necessary`](../Reshard/UpdateConsistency.lean) proves that any
+   fixed implementation of the modeled scalar operations must return the
+   same result on repeated inputs. `consistent_updates` checks both branches
+   together. `update_coverage` accounts for every scalar in every frame.
+5. `distinguish` handles all four captured faults. Both histories must
    replay against a single deterministic table built from the union of
    observed draws. A first-step difference in IDs, masks or the next
    rates then separates the modeled executions for any shared arithmetic.
@@ -95,6 +99,37 @@ The verifier regenerates from the JSON, checks exact certificate bytes and
 runs Lean with `--trust=0` on the regenerated source. Appending a newline
 to the JSON changes its SHA-256 binding. No supplied proof is executed.
 **A certificate reveals the weights, optimizer and generator state.**
+
+## When both branches contain the same error
+
+The first frame of [replay.json](../examples/continuation/replay.json)
+has zero gradients for both `left[0]` and `skip[0]` (flat indices 0 and 10).
+Their incoming moments and betas agree even though the weights differ.
+Flip one bit of the new first moment at index 0 in **both** histories.
+The two arrays remain identical. The checker now returns 1 and names the
+two conflicting indices. Run the regression with this command.
+
+```sh
+python3 -S tests/test_continuation.py TestContinuation.test_deterministic_updates
+```
+
+For this edit, `ContinuationReplay.aligned` proves the checkpoint, sampler,
+generator and scheduler checks still pass and the two histories agree.
+`ContinuationReplay.impossible` proves no shared scalar arithmetic can
+produce those AdamW updates. The checker compares raw words in three
+separate tables across parameters, batches and branches.
+
+| Result | Inputs that must agree for comparison |
+|---|---|
+| First moment | Previous first moment, gradient, β₁ |
+| Second moment | Previous second moment, gradient, β₂ |
+| Weight | Previous weight and both moments, gradient, previous parameter step, applied rate, both betas, epsilon and decay |
+
+The first incoming cell comes from the named checkpoint, then each frame
+supplies the incoming cells for its successor. A changed learning rate
+separates weight inputs in the missing scheduler case. Moment comparisons
+remain valid across that rate change. The two branches share one table per
+result but each starts from the checkpoint.
 
 ## Wire format and limits
 
@@ -136,9 +171,13 @@ is capped at 512 KiB.
 The model assumes a complete, truthful export with stable names and
 identical data, training mode, dropout scaling, model buffers, dense
 gradient function, generator transition and scalar operations. It does
-not verify the CPU RNG algorithm or IEEE kernels. Identical changes to an
-opaque loss on both sides can still pass as a new record. Keep the original
-trusted bytes. Capture, JSON decoding and the digest comparison are outside
-Lean. The scope is a single frozen permutation. New epochs, worker-local
+not verify the CPU RNG algorithm or IEEE kernels. The repeated-input check
+is necessary for deterministic AdamW. Passing it does not establish that
+any arithmetic reproduces the observations. Lean does not recompute losses,
+gradients or arbitrary floating-point updates. Editing both copies of a
+loss or a final weight with no other matching input can still pass. Keep
+the original trusted bytes and regenerate proofs after verifier upgrades.
+Capture, JSON decoding and the digest comparison are outside Lean.
+The scope is a single frozen permutation. New epochs, worker-local
 or CUDA RNGs, prefetched batches, mixed precision and distributed optimizer
 I/O are outside this profile.

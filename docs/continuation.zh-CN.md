@@ -51,7 +51,7 @@ python3 -S scripts/continuation.py "$out/cases/reseeded.json" --write "$out/Seco
 
 ## 证书能证明什么
 
-[Lean 库](../Reshard/Continuation.lean)将结论分为四部分。
+[Lean 库](../Reshard/Continuation.lean)将结论分为五部分。
 
 1. `continuation` 仅依赖 `checkpointOK`。按名称核对优化器后，初始查找结果一致，
    各分片按全局偏移连续排列，采样器、随机状态与 StepLR 记录相同。
@@ -65,9 +65,11 @@ python3 -S scripts/continuation.py "$out/cases/reseeded.json" --write "$out/Seco
    对第二条证明移除恢复侧实测输出。测试还证明，仅重置游标就能使多步等价结论失效，
    即使按名称检查优化器仍能通过。
 3. `recorded` 逐位比较实测的两条历史，`coverage` 推出本轮剩余样本按原顺序恰好各出现一次。
-   [离线套件](../tests/test_continuation.py)用 Lean 核验 32 个语义变异，
-   包括同时修改两边的同一字段。
-4. `distinguish` 覆盖四份实测故障。两条历史须能用合并抽样表中的同一个确定性生成器重放。
+   [离线套件](../tests/test_continuation.py)用 Lean 核验 32 个状态和观测变异及 8 个标量更新冲突。
+4. [`Update.necessary`](../Reshard/UpdateConsistency.lean)证明，任意固定的标量运算实现
+   在模型中遇到相同输入时，必须给出相同结果。`consistent_updates` 联合检查两条历史，
+   `update_coverage` 证明投影覆盖每一步的每个标量。
+5. `distinguish` 覆盖四份实测故障。两条历史须能用合并抽样表中的同一个确定性生成器重放。
    首步样本编号、掩码或下一学习率若有差异，对任意共用的标量算术，模型中的两次执行都不相等。
    漏恢复调度器会在第一步结束时改变下一学习率，第二步才改变权重。
 
@@ -78,6 +80,32 @@ python3 -S scripts/continuation.py "$out/cases/reseeded.json" --write "$out/Seco
 核验器从 JSON 重新生成源码，与传入文件逐字节比较，用 `--trust=0` 检查本地生成的源码。
 在 JSON 末尾增加一个换行就会改变 SHA-256 绑定。程序不执行传入的证明文件。
 **证书会公开权重、优化器与随机状态。**
+
+## 两侧同时出现相同错误时
+
+[主样例](../examples/continuation/replay.json)第一步的 `left[0]` 和 `skip[0]`
+（扁平下标 0 和 10）权重不同，梯度却都为 0，更新前的双矩和两个 beta 值也相同。
+将两条历史第 0 个单元更新后的一阶矩同时翻转最低位，两个分支依然逐位相等。
+检查器会返回 1 并指出两个发生冲突的下标。运行以下回归测试即可复验。
+
+```sh
+python3 -S tests/test_continuation.py TestContinuation.test_deterministic_updates
+```
+
+对于这次改动，`ContinuationReplay.aligned` 证明检查点、采样、随机状态和调度检查
+依然通过，两条历史相同。`ContinuationReplay.impossible` 则证明没有一套共用的
+标量运算能产生所记录的 AdamW 更新。检查器使用三张独立的表，跨参数、跨步骤和
+跨分支比较原始位模式。
+
+| 结果 | 比较前必须相同的输入 |
+|---|---|
+| 一阶矩 | 原一阶矩、梯度、β₁ |
+| 二阶矩 | 原二阶矩、梯度、β₂ |
+| 权重 | 原权重和双矩、梯度、参数更新前步数、本步学习率、两个 beta、epsilon 和权重衰减 |
+
+两条分支分别从按名称保存的检查点开始，此后每一步使用前一步更新后的单元。
+例如漏恢复调度器后，第二步的实际学习率不同，允许权重结果不同。
+双矩比较依然有效，每张表都涵盖两个分支。
 
 ## 输入格式与上限
 
@@ -111,7 +139,9 @@ CLI 最多接受 128 KiB JSON、64 个样本编号、批宽 64，每侧最多八
 
 假定导出完整可信、名称稳定，数据、训练模式、dropout 缩放、模型缓冲区相同，
 两侧共用确定性的稠密梯度函数、随机状态转移和标量运算。Lean 不验证 CPU 随机算法与
-IEEE 浮点内核。两侧同时把不透明的损失改成同一值，仍可能作为新记录通过，
-因此需要保留原始可信字节。采集、JSON 解码和摘要比较在内核之外。
+IEEE 浮点内核。重复输入一致是确定性 AdamW 的必要条件，通过检查仍不能证明存在
+一套运算重现全部观测值。Lean 不重算损失、梯度和任意浮点更新。两侧同时改写损失，
+或同时修改没有其他可比输入的末步权重，仍可能作为新记录通过。请保留可信的原始字节，
+升级检查器后重新生成证书。采集、JSON 解码和摘要比较在内核之外。
 本模型只覆盖一轮事先固定的顺序，未覆盖下一轮重新洗牌、数据加载进程或 CUDA 的
 随机状态、预取、混合精度和分布式优化器实际读写。

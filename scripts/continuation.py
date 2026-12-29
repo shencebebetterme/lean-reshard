@@ -205,15 +205,42 @@ def observation_fault(t, cells):
     return None
 
 
-def can_distinguish(t, cells):
-    """Can both branches be replayed with one draw table and different first inputs?"""
+def update_fault(t):
+    """Find two calls inconsistent with any one deterministic scalar AdamW."""
+    saved = t["optimizer"]["saved"]
+    columns = [p["info"] for p in saved for _ in p["cells"]]
+    seen = {}
+    for branch in ("reference", "resumed"):
+        prior = [c for p in saved for c in p["cells"]]
+        for tick, frame in enumerate(t[branch]):
+            rows = zip(columns, prior, frame["gradients"], frame["cells"], strict=True)
+            for j, (p, (w, m, v), g, (weight, first, second)) in enumerate(rows):
+                opt = p["options"]
+                b1, b2 = opt["beta1"], opt["beta2"]
+                lr = frame["rates"][p["group"]]
+                position = f"{branch} step {tick + 1} cell {j}"
+                inputs = (w, g, m, v, p["step"] + tick, lr, b1, b2, opt["eps"], opt["decay"])
+                for field, key, value in (("exp_avg", (m, g, b1), first),
+                                          ("exp_avg_sq", (v, g, b2), second),
+                                          ("weight", inputs, weight)):
+                    previous, where = seen.setdefault((field, key), (value, position))
+                    if previous != value:
+                        return f"{position}: conflicting AdamW {field} with {where}"
+            prior = frame["cells"]
+    return None
+
+
+def joint_checks(t, cells):
+    """For two well-formed histories, check shared draws and scalar updates."""
     draws = {}
     for initial, branch in (("saved", "reference"), ("restored", "resumed")):
         state = t[initial]
         if (checkpoint_fault(dict(t, saved=state, restored=state)) or
                 history_fault(t, cells, state, t[branch], draws)):
-            return False
-    return any(t["reference"][0][k] != t["resumed"][0][k] for k in ("ids", "mask", "next_rates"))
+            return None, False
+    conflict = update_fault(t)
+    distinct = any(t["reference"][0][k] != t["resumed"][0][k] for k in ("ids", "mask", "next_rates"))
+    return conflict, distinct and not conflict
 
 
 def header(raw):
@@ -232,7 +259,8 @@ def issue(raw):
     require(saved["rng"] == [], "saved generator must be the RNG base")
     cells = sum(len(p["cells"]) for p in opt["saved"])
     initial = checkpoint_fault(t)
-    detail = initial or observation_fault(t, cells)
+    conflict, distinguish = joint_checks(t, cells)
+    detail = initial or observation_fault(t, cells) or conflict
     different = next((i for i, (a, b) in enumerate(zip(ref, resumed), 1)
                       if [c[0] for c in a["cells"]] != [c[0] for c in b["cells"]]), None)
     report = dict(valid=detail is None, optimizer_valid=True, parameters=len(opt["saved"]), cells=cells,
@@ -250,7 +278,18 @@ def issue(raw):
             projection = f"[{different - 1}]?.map (fun f => f.cells.map Reshard.Optimizer.Cell.weight)"
             lines.extend([f"theorem diverged : sample.reference{projection} ≠",
                           f"    sample.resumed{projection} := by decide +kernel"])
-        if can_distinguish(t, cells):
+        if conflict:
+            if not initial and ref == resumed:
+                lines.extend([
+                    "theorem aligned : checkpointOK sample = true ∧ referenceOK sample = true ∧",
+                    "    sample.resumed = sample.reference := by decide +kernel",
+                ])
+            lines.extend([
+                "theorem inconsistent : Update.check sample.updates = false := by decide +kernel",
+                "theorem impossible : ¬ ∃ a, Update.Realizes a sample.updates :=",
+                "  Update.impossible inconsistent",
+            ])
+        if distinguish:
             lines.extend([
                 "theorem plausible : coherent sample = true := by decide +kernel",
                 "theorem signals : firstSignal sample.resumed ≠ firstSignal sample.reference :=",
@@ -273,6 +312,10 @@ def issue(raw):
             "      (sample.reference.take fuel).map Observation.event :=",
             "  replay_events checked baseline e fuel",
             "theorem observed : measured sample = true := by decide +kernel",
+            "theorem deterministic : Update.Consistent sample.updates := consistent_updates observed",
+            "theorem count : sample.updates.length = (sample.reference.length + sample.resumed.length) *",
+            "    (sample.optimizer.saved.flatMap Reshard.Optimizer.Parameter.cells).length :=",
+            "  update_coverage observed",
             "theorem identical : sample.resumed = sample.reference ∧ sample.reference ≠ [] :=",
             "  recorded observed",
             "theorem suffix : sample.resumed.flatMap Observation.ids =",

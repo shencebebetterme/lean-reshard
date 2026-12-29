@@ -1,4 +1,4 @@
-import Reshard.Optimizer
+import Reshard.UpdateConsistency
 
 /-!
 Stochastic continuation of a named AdamW checkpoint. The simulation proof
@@ -116,6 +116,88 @@ def history (cells : Nat) (steps : List Nat) (s : State) : List Observation → 
     after.schedule.rates.all normal &&
     history cells f.steps after fs
 
+/-- One copy of the saved metadata for each scalar in saved FQN order.
+This order does not change when the loaded optimizer permutes parameters. -/
+def columns (ps : List Parameter) :=
+  ps.flatMap fun p => List.replicate p.cells.length p.info
+
+theorem columns_length (ps : List Parameter) :
+    (columns ps).length = (ps.flatMap Parameter.cells).length := by
+  induction ps with
+  | nil => rfl
+  | cons p ps ih => simp [columns] at ih ⊢
+
+/-- Use the applied rate (before StepLR ticks), the incoming cell and
+the saved parameter's own clock advanced once per preceding frame. -/
+def frameUpdates (ms : List Metadata) (tick : Nat) (prior : List Cell) (f : Observation) :
+    List Update :=
+  (ms.zip prior).zipWith (fun (m, c) (g, result) =>
+    let opts := { m.options with lr := f.rates[m.group]?.getD 0 }
+    ⟨opts, m.step + tick, c, g, result⟩) (f.gradients.zip f.cells)
+
+theorem update_at {ms : List Metadata} {tick j : Nat} {prior : List Cell} {f : Observation}
+    {m : Metadata} {c result : Cell} {g rate : Nat} (info : ms[j]? = some m)
+    (prev : prior[j]? = some c) (grad : f.gradients[j]? = some g) (out : f.cells[j]? = some result)
+    (lr : f.rates[m.group]? = some rate) :
+    (frameUpdates ms tick prior f)[j]? =
+      some ⟨{ m.options with lr := rate }, m.step + tick, c, g, result⟩ := by
+  simp only [frameUpdates, List.zip, List.getElem?_zipWith, info, prev, grad, out, lr, Option.getD_some]
+
+def collectUpdates (ms : List Metadata) : Nat → List Cell → List Observation → List Update
+  | _, _, [] => []
+  | tick, prior, f :: fs =>
+    frameUpdates ms tick prior f ++ collectUpdates ms (tick + 1) f.cells fs
+
+def updates (ps : List Parameter) (fs : List Observation) :=
+  collectUpdates (columns ps) 0 (ps.flatMap Parameter.cells) fs
+
+/-- The union uses a single deterministic backend for the entire epoch.
+The two branches start from the same named checkpoint independently. -/
+def Record.updates (t : Record) :=
+  Continuation.updates t.optimizer.saved t.reference ++ Continuation.updates t.optimizer.saved t.resumed
+
+private theorem collect_length {cells : Nat} {steps : List Nat} {s : State} {fs : List Observation}
+    {ms : List Metadata} {prior : List Cell} {tick : Nat}
+    (ok : history cells steps s fs = true) (metaLen : ms.length = cells) (prev : prior.length = cells) :
+    (collectUpdates ms tick prior fs).length = fs.length * cells := by
+  induction fs generalizing steps s prior tick with
+  | nil => simp [collectUpdates]
+  | cons f fs ih =>
+    simp only [history, Bool.and_eq_true, decide_eq_true_eq] at ok
+    obtain ⟨⟨⟨_, ⟨grad, out, _⟩⟩, _⟩, tail⟩ := ok
+    rw [collectUpdates, List.length_append, ih tail out]
+    simp only [frameUpdates, List.length_zipWith, List.length_zip, grad, out, metaLen, prev, Nat.min_self,
+      List.length_cons, Nat.succ_mul, Nat.add_comm]
+
+/-- No zip in the scalar projection can hide a truncated observation. -/
+theorem updates_length {ps : List Parameter} {steps : List Nat} {s : State} {fs : List Observation}
+    (ok : history (ps.flatMap Parameter.cells).length steps s fs = true) :
+    (updates ps fs).length = fs.length * (ps.flatMap Parameter.cells).length :=
+  collect_length ok (columns_length ps) rfl
+
+/-- Each recorded group really has a rate at every visited step.
+The default in frameUpdates is unreachable on a checked branch. -/
+theorem rate_present {ps : List Parameter} {cells : Nat} {steps : List Nat} {s : State}
+    {fs : List Observation} (initial : s.schedule.valid ps = true)
+    (ok : history cells steps s fs = true) (f : Observation) (hf : f ∈ fs)
+    (m : Metadata) (hm : m ∈ columns ps) : m.group < f.rates.length := by
+  obtain ⟨p, hp, h⟩ := List.mem_flatMap.mp hm
+  have eq := (List.mem_replicate.mp h).2
+  simp only [Scheduler.valid, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at initial
+  have bound := (List.getElem?_eq_some_iff.mp (initial.2 p hp)).choose
+  rw [← eq] at bound
+  clear initial
+  induction fs generalizing steps s with
+  | nil => simp at hf
+  | cons x xs ih =>
+    simp only [history, Bool.and_eq_true, decide_eq_true_eq] at ok
+    obtain ⟨⟨⟨_, ⟨_, _, _, rates, _⟩⟩, _⟩, tail⟩ := ok
+    rcases List.mem_cons.mp hf with rfl | mem
+    · rwa [rates]
+    · apply ih tail mem
+      simp only [State.next, Scheduler.tick]
+      split <;> simpa using bound
+
 /-- A finite draw oracle, populated from the uninterrupted run *alone*.
 A repeated (incoming CPU state, width) must return the same mask and
 outgoing generator. The fallback is unreachable within the checked epoch. -/
@@ -139,13 +221,24 @@ def measured (t : Record) : Bool :=
   let parameters := t.optimizer.saved
   let cells := (parameters.flatMap Parameter.cells).length
   let steps := parameters.map (·.info.step)
-  referenceOK t && history cells steps t.restored t.resumed && decide (t.resumed = t.reference)
+  referenceOK t && history cells steps t.restored t.resumed && decide (t.resumed = t.reference) &&
+  Update.check t.updates
 
 theorem recorded {t : Record} (ok : measured t = true) :
     t.resumed = t.reference ∧ t.reference ≠ [] := by
   simp only [measured, referenceOK, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true',
     List.isEmpty_eq_false_iff] at ok
-  exact ⟨ok.2, ok.1.1.1.1⟩
+  exact ⟨ok.1.2, ok.1.1.1.1.1⟩
+
+theorem consistent_updates {t : Record} (ok : measured t = true) : Update.Consistent t.updates :=
+  Update.check_iff.mp (Bool.and_eq_true_iff.mp ok).2
+
+theorem update_coverage {t : Record} (ok : measured t = true) :
+    t.updates.length = (t.reference.length + t.resumed.length) *
+      (t.optimizer.saved.flatMap Parameter.cells).length := by
+  simp only [measured, referenceOK, Bool.and_eq_true] at ok
+  rw [Record.updates, List.length_append, Nat.add_mul, updates_length ok.1.1.1.1.2,
+    updates_length ok.1.1.2]
 
 /-- Per-batch checks and the final cursor imply exact suffix coverage even
 when the final batch is short. -/
@@ -171,7 +264,7 @@ theorem coverage {t : Record} (ok : checkpointOK t = true) (obs : measured t = t
     (t.resumed.flatMap Observation.ids).Nodup := by
   simp only [checkpointOK, State.valid, Bool.and_eq_true, decide_eq_true_eq] at ok
   simp only [measured, Bool.and_eq_true, decide_eq_true_eq] at obs
-  have h := history_exact obs.1.2
+  have h := history_exact obs.1.1.2
   rw [ok.2] at h
   rw [h]
   exact ⟨rfl, (ok.1.2.1.1.nodup_iff.mpr List.nodup_range).sublist (List.drop_sublist _ _)⟩
@@ -378,7 +471,7 @@ def coherent (t : Record) : Bool :=
     State.valid s ps &&
     history (ps.flatMap Parameter.cells).length (ps.map (·.info.step)) s fs
   valid t.saved t.reference && valid t.restored t.resumed &&
-    consistentDraws (t.reference ++ t.resumed)
+    consistentDraws (t.reference ++ t.resumed) && Update.check t.updates
 
 def jointReplay (t : Record) (e : Engine) : Engine :=
   { e with draw := drawFrom (t.reference ++ t.resumed) }
@@ -395,6 +488,7 @@ theorem distinguish {t : Record} (ok : coherent t = true)
     (diff : firstSignal t.resumed ≠ firstSignal t.reference) (e : Engine) :
     distributed t (jointReplay t e) 1 ≠ uninterrupted t (jointReplay t e) 1 := by
   simp only [coherent, consistentDraws, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at ok
+  replace ok := ok.1
   have recordedLeft := events assemble shardedStep (jointReplay t e) 1 t.optimizer.loaded ok.1.2.2
     (fun f hf => ok.2 f (List.mem_append_right _ hf))
   have recordedRight := events id denseStep (jointReplay t e) 1 (lookup t.optimizer.saved) ok.1.1.2

@@ -72,6 +72,8 @@ class TestContinuation(unittest.TestCase):
                     self.assertIsNone(report["first_weight_mismatch"])
                     self.assertEqual(data["reference"], data["resumed"])
                     self.assertIn("theorem batches", proof.read_text())
+                    self.assertIn("theorem deterministic", proof.read_text())
+                    self.assertIn("theorem count", proof.read_text())
         bad = json.loads((FIXTURES / "rng-drift.json").read_bytes())
         a, b = bad["reference"][0], bad["resumed"][0]
         self.assertEqual(sum(x != y for x, y in zip(a["mask"], b["mask"], strict=True)), 10)
@@ -177,6 +179,77 @@ class TestContinuation(unittest.TestCase):
             log = lean(b"import Reshard.Continuation\n" + b"".join(rejected[i:i+8]))
             self.assertEqual(log.count(b".rejected'"), 8)
 
+    def test_deterministic_updates(self):
+        """Matching two histories does not justify an impossible scalar transition."""
+        both = ("reference", "resumed")
+        cases = []
+        for slot, field in ((1, "exp_avg"), (2, "exp_avg_sq")):
+            # left[0] and skip[0] have different weights but identical
+            # incoming moments, beta values and first-step gradients.
+            t = deepcopy(SAMPLE)
+            for branch in both:
+                t[branch][0]["cells"][0][slot] ^= 1
+            cases.append((t, f"reference step 1 cell 10: conflicting AdamW {field} "
+                             "with reference step 1 cell 0"))
+
+            # The other moment can differ without separating these inputs.
+            independent = deepcopy(t)
+            independent["optimizer"]["saved"][0]["cells"][0][3-slot] ^= 1
+            independent["optimizer"]["loaded"][1]["shards"][0]["cells"][0][3-slot] ^= 1
+            cases.append((independent, cases[-1][1]))
+
+            # Reuse a moment and its gradient after StepLR changed the rate.
+            t = deepcopy(SAMPLE)
+            for branch in both:
+                first, second = t[branch][:2]
+                first["cells"][3][slot] = t["optimizer"]["saved"][0]["cells"][0][slot]
+                second["gradients"][3] = first["gradients"][0]
+            cases.append((t, f"reference step 2 cell 3: conflicting AdamW {field} "
+                             "with reference step 1 cell 0"))
+
+        # Make two complete inputs to the second step identical. Keep
+        # both moments identical and leave their distinct weights in place.
+        t = deepcopy(SAMPLE)
+        for branch in both:
+            first, second = t[branch][:2]
+            first["cells"][4] = first["cells"][1].copy()
+            second["gradients"][4] = second["gradients"][1]
+            second["cells"][4][1:] = second["cells"][1][1:]
+        cases.append((t, "reference step 2 cell 4: conflicting AdamW weight with reference step 2 cell 1"))
+
+        for i, (record, detail) in enumerate(cases):
+            with self.subTest(detail=detail):
+                self.assertEqual(record["reference"], record["resumed"])
+                path, proof = self.work / f"fault{i}.json", self.work / f"fault{i}.lean"
+                path.write_bytes(encode(record))
+                report = self.invoke(1, path, "--write", proof)
+                self.assertEqual(report["detail"], detail)
+                self.assertTrue(report["optimizer_valid"])
+                self.assertIsNone(report["first_weight_mismatch"])
+                self.assertIn("theorem impossible", proof.read_text())
+                self.assertIn("theorem aligned", proof.read_text())
+                if i == 0:
+                    self.assertEqual(report, self.invoke(1, path, "--verify", proof))
+
+        # A disagreement between branches also forbids shared arithmetic.
+        t = deepcopy(SAMPLE)
+        t["resumed"][0]["cells"][0][0] ^= 1
+        path, proof = self.work / "cross.json", self.work / "cross.lean"
+        path.write_bytes(encode(t))
+        self.assertEqual(self.invoke(1, path, "--write", proof)["detail"],
+                         "step 1: observed cells mismatch")
+        self.assertIn("theorem impossible", proof.read_text())
+
+        # Omitting the scheduler changes the second rate, so the two
+        # different second-step weights do not violate determinism.
+        scheduler = json.loads((FIXTURES / "scheduler.json").read_bytes())
+        left, right = (scheduler[key] for key in both)
+        self.assertEqual(left[0]["cells"], right[0]["cells"])
+        self.assertEqual(left[1]["gradients"], right[1]["gradients"])
+        self.assertNotEqual(left[1]["rates"], right[1]["rates"])
+        self.assertNotEqual(left[1]["cells"], right[1]["cells"])
+        self.assertIsNone(cli.update_fault(scheduler))
+
     def test_malformed(self):
         path = self.work / "input.json"
         for data in (b"\xff", b"{" + RAW, b'{"profile":0,' + RAW[1:],
@@ -245,6 +318,9 @@ class TestContinuation(unittest.TestCase):
         t = deepcopy(SAMPLE)
         for key in ("reference", "resumed"):
             t[key][0]["loss"] ^= 1
+            # A final weight whose full input occurs only once per branch
+            # has no independent comparison. The test is not an IEEE oracle.
+            t[key][-1]["cells"][-1][0] ^= 1
         changed = self.work / "changed.json"
         changed.write_bytes(encode(t))
         proof = self.work / "changed.lean"

@@ -183,6 +183,13 @@ measurements and check that both proofs still work. Each of the four
 fault certificates also proves a difference in first-step batch IDs,
 mask or next learning rates.
 
+The [scalar checks](Reshard/UpdateConsistency.lean) compare repeated
+inputs across parameters, steps and branches. In the main capture, editing
+the same first moment in both histories can leave their bytes equal.
+A rejection certificate proves that no shared arithmetic can produce the
+conflicting updates. Agreement on repeated inputs is necessary for
+deterministic AdamW. It cannot validate every floating-point result.
+
 **L5 for the bounded CPU record.** The two logical ranks share a process.
 The model assumes faithful exports, the same data, buffers and training
 mode, and common deterministic generator, loss, gradient and scalar

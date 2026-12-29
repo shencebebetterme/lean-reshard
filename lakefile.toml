@@ -1,4 +1,4 @@
-name = "lean-reshard"
+name = "lean-resharding"
 version = "0.1.0"
 defaultTargets = ["Reshard", "reshard"]
 

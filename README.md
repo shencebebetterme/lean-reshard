@@ -1,6 +1,6 @@
-# Lean Reshard
+# Lean Checkpoint Resharding
 
-[中文](README.zh-CN.md) · [Lean portfolio](https://github.com/shencebebetterme/lean-portfolio) · [Proof entry point](Reshard/Distributed.lean) · [Captured plan](examples/dcp.json)
+[中文](README.zh-CN.md) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio) · [Proof entry point](Reshard/Distributed.lean) · [Captured plan](examples/dcp.json)
 
 **Every cell is written exactly once. Could the restored weights still be wrong?**
 Yes. Copying the first half of `[0, 1, 2, 3]` twice gives `[0, 1, 0, 1]`.

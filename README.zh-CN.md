@@ -1,6 +1,6 @@
-# Lean Reshard · 分布式检查点重分片
+# Lean Checkpoint Resharding · 分布式检查点重分片
 
-[English](README.md) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio) · [证明入口](Reshard/Distributed.lean) · [实测读取计划](examples/dcp.json)
+[English](README.md) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md) · [证明入口](Reshard/Distributed.lean) · [实测读取计划](examples/dcp.json)
 
 **每个位置都恰好写入一次，恢复出的权重还会出错吗？**
 把 `[0, 1, 2, 3]` 的前半段复制两次，会得到 `[0, 1, 0, 1]`。

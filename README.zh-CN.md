@@ -1,17 +1,62 @@
 # Lean Checkpoint Resharding · 分布式检查点重分片
 
-[English](README.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md) · [HF 分片恢复](docs/hugging-face.zh-CN.md) · [证明入口](Reshard/Distributed.lean) · [实测读取计划](examples/dcp.json)
+核对分片间的张量复制，逐步比较 PyTorch 从检查点恢复训练和连续训练的结果。
 
-本项目为 [PyTorch Distributed Checkpoint（DCP）](https://docs.pytorch.org/docs/2.10/distributed.checkpoint.html)
-风格的矩形张量分片生成并检查复制计划。对任意阶张量，只要完整布局检查通过，
-Lean 就能证明每个全局坐标恰好有一次写入，并且每个进程得到的局部数据都与原张量一致。
+[English](README.md) · [续训验证](docs/continuation.zh-CN.md) · [HF 分片恢复](docs/hugging-face.zh-CN.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
-恢复训练时，检查器按参数名核对 AdamW 状态，并在算术、梯度计算和输入一致的前提下，验证分片重组后的下一步更新。
-[随机续训验证](docs/continuation.zh-CN.md)将检查扩展到本轮剩余的全部乱序批次，覆盖 dropout 和 StepLR。
+> **AdamW 状态核对通过。恢复后只多调用一次 `torch.rand(1)`，首步更新的 17 个权重却全部偏离了连续训练。**
 
-[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-resharding)
+更换分片布局后恢复训练时，用[续训检查器](scripts/continuation.py)按名称核对优化器状态，
+同时检查采样器、CPU 随机数生成器和 StepLR 调度器。报告会指出从哪一步开始，
+记录中的权重与连续训练出现差异。
+
+## 定位首次偏离的更新
+
+在仓库根目录运行以下命令。用 Elan 安装 Lean 4.35.0，准备 Python 3.10 或更新版本。
+离线复验已有 CPU 记录只需 Lean 和 Python 标准库。
+
+```sh
+lake build
+python3 -S scripts/continuation.py examples/continuation/replay.json
+
+# 反例，预期退出码 1
+python3 -S scripts/continuation.py examples/continuation/rng-drift.json
+```
+
+| 恢复方式 | `optimizer_valid` | `first_weight_mismatch` | 退出码 |
+|---|---|---|---:|
+| [完整恢复](examples/continuation/replay.json) | `true` | `null` | 0 |
+| [多取一个随机数](examples/continuation/rng-drift.json) | `true` | `1` | 1 |
+
+第二份报告提示 `CPU RNG state mismatch`。先检查从 `torch.set_rng_state`
+到首次调用 dropout 之间有没有额外取随机数。这次 [PyTorch 实测](scripts/continuation_capture.py)中，
+两条分支首批都用样本 `[5,4,0]`，学习率也相同，15 个掩码位却有 10 个改变。
+生成的 `ContinuationReplay.diverged` 定理证明第 1 步记录的两个权重向量不同，
+具体有多少处差异取自实测。
+
+<details>
+<summary>AdamW 检查通过后，从哪里排查偏差？</summary>
+
+下图只涵盖这组[实测故障](examples/continuation)。从续训结果首次偏离连续训练的那一步开始查。
+
+```mermaid
+flowchart TD
+    S["首次权重差异"] -->|第 1 步| B{"样本序列相同吗？"}
+    S -->|第 2 步| L["核对 StepLR 状态和两组学习率"]
+    B -->|否| C["核对采样游标和顺序"]
+    B -->|是| G["比较 dropout 前的 CPU 随机数状态"]
+```
+
+</details>
+
+[Lean 执行模型](Reshard/Continuation.lean) · [复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-resharding)
 
 ## Lean 证明了什么
+
+[重分片规划器](Reshard/Distributed.lean)生成并检查矩形张量复制计划，例如这份来自
+[PyTorch Distributed Checkpoint（DCP）](https://docs.pytorch.org/docs/2.10/distributed.checkpoint.html)
+的[实测读取计划](examples/dcp.json)。对任意阶张量，只要完整布局检查通过，
+Lean 就能证明每个全局坐标恰好有一次写入，并且每个进程得到的局部数据都与原张量一致。
 
 | 问题 | 证明入口 |
 |---|---|
@@ -124,10 +169,9 @@ binary32 无符号位模式。组号从零连续编号，五项配置均为非�
 
 ## AdamW 状态正确，续训仍会偏离吗？
 
-**会。** 恢复 CPU 随机数生成器后多调用一次 `torch.rand(1)`，首批 15 个
-dropout 掩码位中有 10 个改变，更新后 17 个权重全部偏离连续训练。
 [六份实测记录](examples/continuation)都通过了按名称核对 AdamW 的检查。
-[续训检查器](scripts/continuation.py)还核对随机状态、采样器和学习率调度器。
+[漏恢复 StepLR](examples/continuation/scheduler.json)时，首步更新后的权重和一、二阶矩
+仍逐位相同。连续训练的调度器提前一步将两组学习率减半，第 2 步就有 17 个权重出现差异。
 
 | PyTorch 2.10 CPU 实测 | 首次出现权重差异的续训步 |
 |---|---|
@@ -143,8 +187,14 @@ out=$(mktemp -d)
 trace=examples/continuation/replay.json
 python3 -S scripts/continuation.py "$trace" --write "$out/Replay.lean"
 python3 -S scripts/continuation.py "$trace" --verify "$out/Replay.lean"
-python3 -S scripts/continuation.py examples/continuation/rng-drift.json  # 预期退出码 1
+fault=examples/continuation/rng-drift.json
+python3 -S scripts/continuation.py "$fault" --write "$out/Drift.lean"  # 预期退出码 1
+python3 -S scripts/continuation.py "$fault" --verify "$out/Drift.lean"  # 预期退出码 1
 ```
+
+对这两份记录，`--verify` 会复验重新生成的证明，退出码与 `--write` 一致。
+复验 `Drift.lean` 返回 1，说明证书确认这次恢复未通过。输入格式、工具或证书比对出错返回 2。
+如果按名称核对优化器时就失败，命令返回 1，不生成证书。
 
 对通过检查的记录，[Lean 证明](Reshard/Continuation.lean)仅使用检查点输入，推出本轮剩余批次的任意前缀中，
 样本编号、掩码、损失、梯度和按名称查找的 AdamW 状态均相等。证明跟踪多步局部更新，

@@ -1,18 +1,66 @@
 # Lean Checkpoint Resharding
 
-[中文](README.zh-CN.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory) · [HF shard restore](docs/hugging-face.md) · [Proof entry point](Reshard/Distributed.lean) · [Captured plan](examples/dcp.json)
+Verify tensor copies across shards and compare a restored PyTorch training run with uninterrupted training.
 
-This project plans and checks rectangular tensor copies in the style of
+[中文](README.zh-CN.md) · [Training replay](docs/continuation.md) · [HF shard restore](docs/hugging-face.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
+
+> **The AdamW state matched. One extra call to `torch.rand(1)` after restore changed all 17 weights at the next update.**
+
+When resuming training on a new shard layout, use the [continuation checker](scripts/continuation.py)
+to compare the sampler, CPU generator and StepLR scheduler alongside the
+named optimizer state. It reports the first step where the recorded weights
+differ from uninterrupted training.
+
+## Find the first divergent update
+
+Run from the repository root with Lean 4.35.0 via Elan and Python 3.10+.
+The saved CPU captures replay offline with Lean and the Python standard library.
+
+```sh
+lake build
+python3 -S scripts/continuation.py examples/continuation/replay.json
+
+# Counterexample, expected exit 1
+python3 -S scripts/continuation.py examples/continuation/rng-drift.json
+```
+
+| Restore | `optimizer_valid` | `first_weight_mismatch` | Exit |
+|---|---|---|---:|
+| [Full checkpoint](examples/continuation/replay.json) | `true` | `null` | 0 |
+| [One extra draw](examples/continuation/rng-drift.json) | `true` | `1` | 1 |
+
+The second report says `CPU RNG state mismatch`. Check for random draws
+between `torch.set_rng_state` and the first dropout call. In this
+[PyTorch capture](scripts/continuation_capture.py), both branches used
+batch `[5,4,0]` and the same learning rates, yet 10 of 15 mask bits changed.
+The generated theorem `ContinuationReplay.diverged` proves that the two
+recorded weight vectors differ at step 1. The counts come from the capture.
+
+<details>
+<summary>Where to look when the AdamW check passes</summary>
+
+This decision tree covers the [recorded faults](examples/continuation) in this experiment.
+Check the first difference against uninterrupted training.
+
+```mermaid
+flowchart TD
+    S["First weight mismatch"] -->|Step 1| B{"Same sample order?"}
+    S -->|Step 2| L["Check StepLR and both rates"]
+    B -->|No| C["Check the sampler cursor"]
+    B -->|Yes| G["Check CPU RNG before dropout"]
+```
+
+</details>
+
+[Lean execution model](Reshard/Continuation.lean) · [Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-resharding)
+
+## What the kernel establishes
+
+The [resharding planner](Reshard/Distributed.lean) checks rectangular
+tensor copies such as this [captured plan](examples/dcp.json) from
 [PyTorch Distributed Checkpoint (DCP)](https://docs.pytorch.org/docs/2.10/distributed.checkpoint.html).
 For tensors of any rank, a successful full-plan check gives one writer per
 global cell and the correct value at every rank-local destination.
-
-For training resumes, the optimizer checker matches AdamW state to named parameters and verifies the next update after reassembly under shared arithmetic, gradient and input assumptions.
-The [stochastic continuation profile](docs/continuation.md) extends this check through the rest of a shuffled epoch with dropout and StepLR.
-
-[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-resharding)
-
-## What the kernel establishes
 
 | Question | Entry point |
 |---|---|
@@ -149,11 +197,11 @@ and 64 characters per name.
 
 ## Can a valid AdamW restore still drift?
 
-**Yes.** One extra call to `torch.rand(1)` after restoring the CPU generator
-changed 10 of the first 15 dropout bits and all 17 updated weights.
-Every [recording](examples/continuation) passes the named AdamW check.
-The [continuation checker](scripts/continuation.py) also checks the RNG,
-sampler and learning-rate scheduler.
+All [six captures](examples/continuation) pass the named AdamW check.
+In the [missing StepLR case](examples/continuation/scheduler.json), the
+weights and both moments match bit for bit after the first update. The
+original scheduler halves both rates one step earlier. All 17 weights
+differ at step 2.
 
 | PyTorch 2.10 CPU recording | First weight difference from uninterrupted training |
 |---|---|
@@ -169,8 +217,15 @@ out=$(mktemp -d)
 trace=examples/continuation/replay.json
 python3 -S scripts/continuation.py "$trace" --write "$out/Replay.lean"
 python3 -S scripts/continuation.py "$trace" --verify "$out/Replay.lean"
-python3 -S scripts/continuation.py examples/continuation/rng-drift.json  # expected exit 1
+fault=examples/continuation/rng-drift.json
+python3 -S scripts/continuation.py "$fault" --write "$out/Drift.lean"  # expected exit 1
+python3 -S scripts/continuation.py "$fault" --verify "$out/Drift.lean"  # expected exit 1
 ```
+
+For these captures, `--verify` rechecks the regenerated proof and returns
+the same exit code as `--write`. Exit 1 for `Drift.lean` confirms a rejected
+restore. A malformed input, tool failure or certificate mismatch gives 2.
+An invalid named optimizer gives 1 before a certificate can be written.
 
 For accepted records, [Lean](Reshard/Continuation.lean) proves equality
 of batches, masks, losses, gradients and named AdamW states at every
